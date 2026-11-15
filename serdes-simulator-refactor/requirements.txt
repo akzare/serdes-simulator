@@ -1,0 +1,12 @@
+# Runtime
+numpy>=1.26
+scipy>=1.11
+# Development
+pytest>=8
+# Demo
+matplotlib>=3.8
+# Notebooks and notebook execution checks
+ipykernel>=6.29
+nbclient>=0.10
+nbformat>=5.10
+# TODO: after a clean-environment run, pin exact versions (pip freeze) for reproducibility.
