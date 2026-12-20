@@ -22,7 +22,7 @@ the first notebook, including:
 
 The upstream repository's [MIT license](https://github.com/richard259/serdespy/blob/main/LICENSE)
 permits this use when its required notice and permission terms are retained.
-See [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md). Historical
+See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md). Historical
 notebook outputs have been cleared. The lecture-slide exercise text was
 replaced with a short, original description.
 
@@ -44,7 +44,7 @@ matched. That large source cell has now been removed; the archived experiment
 imports the published `reedsolo` package instead.
 
 The upstream serdespy MIT notice is included in
-[`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md). The Reed-Solomon
+[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md). The Reed-Solomon
 package is an optional dependency of the archived notebook only; it is not
 bundled. The package's `serdes_sim.fec` implementation is separate code and
 does not import `reedsolo`.
@@ -83,5 +83,5 @@ provenance and for following any applicable organizational policies.
 
 ## Project license
 
-The root [MIT license](../../LICENSE) applies to original project material.
+The root [MIT license](../LICENSE) applies to original project material.
 Third-party code and data remain subject to their own terms.

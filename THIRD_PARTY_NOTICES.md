@@ -1,13 +1,13 @@
 # Third-party notices
 
 The legacy notebooks contain portions of serdespy. The package source under
-`serdes-simulator-refactor/src/serdes_sim/` is a separate implementation.
+`src/serdes_sim/` is a separate implementation.
 
 ## serdespy
 
 Source: [richard259/serdespy](https://github.com/richard259/serdespy).
 Copied/adapted portions are identified in
-[`serdes-simulator-refactor/docs/PROVENANCE.md`](serdes-simulator-refactor/docs/PROVENANCE.md).
+[`docs/PROVENANCE.md`](docs/PROVENANCE.md).
 
 ```text
 The MIT License (MIT)

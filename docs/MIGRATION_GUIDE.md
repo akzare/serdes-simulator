@@ -20,7 +20,7 @@ for reference; they are not the supported API or tutorial path.
 These are supported package APIs, not line-for-line ports of every old
 notebook class. The package was implemented separately; the historical
 notebooks contain code copied or adapted from serdespy. See
-[`docs/PROVENANCE.md`](docs/PROVENANCE.md) and
+[`PROVENANCE.md`](PROVENANCE.md) and
 [`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 ## Tutorials
@@ -54,7 +54,7 @@ data-derived material.
 
 ## Development and verification
 
-From this directory:
+From the repository root:
 
 ```bash
 python -m pip install -e ".[dev,notebooks]"

@@ -8,5 +8,5 @@ __pycache__/
 venv/
 
 # Local data and generated artifacts (do not commit)
-serdes-simulator-refactor/data/ieee_3ck/
+/data/ieee_3ck/
 examples/example_channel/
