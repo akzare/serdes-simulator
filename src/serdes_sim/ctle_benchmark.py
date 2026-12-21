@@ -140,6 +140,15 @@ class CandidateEvaluation:
 
 
 @dataclass(frozen=True)
+class SeedStreamMetadata:
+    name: str
+    seed_words: tuple[int, ...]
+    entropy_words: tuple[int, ...]
+    spawn_key: tuple[int, ...]
+    pool_size: int
+
+
+@dataclass(frozen=True)
 class CoarseToFineResult:
     best: CandidateEvaluation
     evaluations: tuple[CandidateEvaluation, ...]
@@ -157,6 +166,7 @@ class _PreparedScenario:
     _measurement_symbols: np.ndarray = field(repr=False)
     _measurement_noise: np.ndarray = field(repr=False)
     _measurement_aggressor: np.ndarray | None = field(repr=False)
+    seed_streams: tuple[SeedStreamMetadata, ...]
 
 
 def estimate_reference_features(
@@ -228,15 +238,36 @@ class CtleCandidateEvaluator:
 
     def prepare(self, scenario: CtleScenario) -> _PreparedScenario:
         config = self.config
-        seed_sequence = np.random.SeedSequence(
-            [
-                scenario.seed,
-                round(scenario.loss_db * 1000),
-                round(scenario.skin_fraction * 1000),
-                round(scenario.noise_sigma * 10_000),
-            ]
+        seed_entropy = (
+            scenario.seed,
+            round(scenario.loss_db * 1000),
+            round(scenario.skin_fraction * 1000),
+            round(scenario.noise_sigma * 10_000),
         )
-        rngs = [np.random.default_rng(child) for child in seed_sequence.spawn(9)]
+        seed_sequence = np.random.SeedSequence(seed_entropy)
+        stream_names = (
+            "reference_symbols",
+            "reference_noise",
+            "adaptation_symbols",
+            "adaptation_noise",
+            "measurement_symbols",
+            "measurement_noise",
+            "reference_aggressor_symbols",
+            "adaptation_aggressor_symbols",
+            "measurement_aggressor_symbols",
+        )
+        child_seeds = seed_sequence.spawn(len(stream_names))
+        rngs = [np.random.default_rng(child) for child in child_seeds]
+        seed_streams = tuple(
+            SeedStreamMetadata(
+                name,
+                tuple(int(word) for word in child.generate_state(4)),
+                seed_entropy,
+                tuple(int(word) for word in child.spawn_key),
+                child.pool_size,
+            )
+            for name, child in zip(stream_names, child_seeds)
+        )
         reference_symbols = rngs[0].integers(0, 4, config.reference_symbols)
         reference_noise = rngs[1].normal(
             0.0, scenario.noise_sigma, config.reference_symbols + config.noise_taps - 1
@@ -297,6 +328,7 @@ class CtleCandidateEvaluator:
             _measurement_symbols=measurement_symbols,
             _measurement_noise=measurement_noise,
             _measurement_aggressor=measurement_aggressor,
+            seed_streams=seed_streams,
         )
 
     def evaluate(

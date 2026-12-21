@@ -279,6 +279,35 @@ recommendations. Report simulation wall-clock separately from modeled link
 measurements. Do not claim that simulator runtime equals hardware training
 latency.
 
+## Phase 2 dataset artifacts
+
+Generate Phase 2 labels with:
+
+```text
+python -m serdes_sim.ctle_dataset --output data/ml_equalizer/phase2-v1
+```
+
+The output directory must not already exist. The generator processes only the
+45 training and 18 validation scenarios; it records the held-out test-family
+definitions in the manifest but emits no test labels or test feature rows.
+For each scenario it runs coarse-to-fine first, then evaluates the remaining
+catalog candidates, reusing measurements already made by the conventional
+search. This produces 7,875 candidate-label rows and 63 scenario-baseline
+rows at the full profile.
+
+`candidate_labels.csv` separates fields by prefix: only the `feature_*`
+columns listed in `manifest.json` are model inputs; `meta_*` fields, including
+scenario parameters and candidate IDs, are identifiers/metadata; `target_*`
+fields are labels; and `diagnostic_*` fields record eye, LTP, validity, and
+training outcomes. Do not include metadata or diagnostics in training inputs.
+`scenario_baselines.csv` records the exhaustive catalog optimum, the
+coarse-to-fine result and optimality gap, valid/invalid candidate counts, and
+the corresponding modeled symbol budgets. `manifest.json` records the
+benchmark/dataset/catalog versions, split policy, feature and target schema,
+evaluator configuration, software versions, scenario parameters, and
+reconstructible child-seed metadata. No FFE-tap initialization targets or ML
+model artifacts are generated in Phase 2.
+
 ## Phase 1B extension profiles
 
 Phase 1B adds secondary measurements and controlled stress models without

@@ -598,7 +598,10 @@ condition, and save reproducibility metadata. Create FFE-initialization
 targets only for the later ablation.
 
 **Deliverable:** versioned training/validation/test scenarios, catalog-optimum
-metrics, and fair conventional-search measurements.
+metrics, and fair conventional-search measurements. The Phase 2 generator
+writes candidate labels, scenario baselines, and a reproducibility manifest;
+the exact command, feature whitelist, and output schema are specified in
+[`ML_EQUALIZER_BENCHMARK_3STAGE_V1.md`](ML_EQUALIZER_BENCHMARK_3STAGE_V1.md).
 
 ### Phase 3 — Train and evaluate the closed-loop policy
 
