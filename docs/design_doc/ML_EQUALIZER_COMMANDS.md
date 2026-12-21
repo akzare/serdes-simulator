@@ -1,0 +1,208 @@
+# ML Equalizer Research Commands
+
+This document records reproducible commands used to run the ML-assisted
+equalization research workflow. Add later phase commands here as the workflow
+grows.
+
+## Environment setup
+
+Run all commands from the repository root. Use one Python environment
+consistently; Windows Python and WSL Python environments are separate.
+
+In Windows PowerShell, create a virtual environment once, activate it in each
+new terminal, and install the project, test, and ML dependencies:
+
+```powershell
+python -m venv .venv
+# If activation is blocked, allow scripts only for this PowerShell process.
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev,ml]"
+```
+
+If using an existing virtual environment, activate its `Scripts\Activate.ps1`
+instead of creating `.venv`. After activation, `python` should resolve to that
+environment.
+
+In WSL, create and activate a Linux virtual environment instead:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev,ml]"
+```
+
+Do not activate a Windows virtual environment from WSL or use `python.exe`
+there.
+
+## Checks
+
+Show Phase 3 command options:
+
+```powershell
+python -m serdes_sim.ctle_ranker --help
+python -m serdes_sim.ctle_test_eval --help
+```
+
+Run the focused Phase 2/3 regression tests:
+
+```powershell
+python -m pytest tests/test_ctle_ranker.py tests/test_ctle_test_eval.py tests/test_ctle_dataset.py tests/test_ctle_benchmark.py -q
+```
+
+Run the full project test suite before opening the PR:
+
+```powershell
+python -m pytest -q
+```
+
+Check staged changes before committing:
+
+```powershell
+git diff --cached --check
+git diff --cached --stat
+git status
+```
+
+## Phase 2: Generate CTLE candidate labels
+
+Run after activating the project environment and installing dependencies.
+Before starting, confirm the output directory does not already exist:
+
+```powershell
+Test-Path .\data\ml_equalizer\phase2-v1
+```
+
+If it returns `False`, generate labels with:
+
+```powershell
+python -m serdes_sim.ctle_dataset --output data\ml_equalizer\phase2-v1
+```
+
+In WSL, check the path and run the generator with the WSL environment:
+
+```bash
+if [ -e data/ml_equalizer/phase2-v1 ]; then
+  echo "Output already exists; select a new output path."
+else
+  python3 -m serdes_sim.ctle_dataset --output data/ml_equalizer/phase2-v1
+fi
+```
+
+The output path must be absent; the generator refuses to overwrite it.
+
+The generator evaluates the frozen 45 training and 18 validation scenarios
+against the 125-candidate CTLE catalog. It runs the conventional coarse-to-fine
+search first, reuses those measurements, then evaluates the remaining
+candidates. It writes:
+
+- `candidate_labels.csv`: candidate-conditioned CTLE features, minimum-eye
+  SNR targets, and diagnostic outcomes.
+- `scenario_baselines.csv`: exhaustive catalog optima, coarse-to-fine results,
+  optimality gaps, and modeled evaluation budgets.
+- `manifest.json`: split policy, feature/target schema, evaluator settings,
+  software versions, scenario details, and reproducibility metadata.
+
+Only the train and validation scenarios are labeled; the held-out test families
+are recorded in the manifest but no test rows are generated. The output
+directory must not already exist. The generator writes the output files after
+processing all scenarios, so an interruption before completion may require
+rerunning the command. See
+[`ML_EQUALIZER_BENCHMARK_3STAGE_V1.md`](ML_EQUALIZER_BENCHMARK_3STAGE_V1.md)
+for the dataset schema and benchmark details.
+
+## Phase 3: Train and compare candidate rankers
+
+Run after Phase 2 data generation. If the active environment was installed
+without the optional ML extra, add it:
+
+```powershell
+python -m pip install -e ".[ml]"
+python -m serdes_sim.ctle_ranker `
+  --dataset data\ml_equalizer\phase2-v1 `
+  --output data\ml_equalizer\phase3-v1
+```
+
+In WSL, use the WSL Python and path syntax:
+
+```bash
+python3 -m pip install -e ".[ml]"
+python3 -m serdes_sim.ctle_ranker \
+  --dataset data/ml_equalizer/phase2-v1 \
+  --output data/ml_equalizer/phase3-v1
+```
+
+The command trains Ridge linear, Extra Trees, and a `(16, 16)` MLP scorer on
+training scenarios, compares validation prediction error and top-1/top-5
+ranking regret, and selects a model by validation top-5 policy regret with
+deterministic tie-breaks. Its frozen policy evaluates the predicted top five
+and uses coarse-to-fine when any input is outside the training feature min/max
+envelope or all measured shortlist candidates are invalid. No held-out test
+labels or outcomes are loaded or generated.
+
+The output directory must not already exist. Check it before running:
+
+```powershell
+Test-Path .\data\ml_equalizer\phase3-v1
+```
+
+If it returns `False`, run the training command above. It writes a selected
+model refit on train plus validation, validation predictions,
+model-comparison metrics, and the frozen selection policy. The three
+train-only comparison models are not persisted. It does not define an SNR
+acceptance threshold or LTP guardrail; neither is specified in the benchmark
+yet. Preserve the report and policy before any separate held-out test
+evaluation.
+
+## Phase 3: Final held-out evaluation
+
+Only after reviewing and freezing `model_selection.json`, evaluate the frozen
+model on the held-out scenarios. This command reads the Phase 2 manifest for
+the evaluator configuration, verifies the selected model hash, and generates
+test outcomes separately; it does not change the model or selection policy.
+
+In Windows PowerShell:
+
+```powershell
+Test-Path .\data\ml_equalizer\phase3-test-v1
+python -m serdes_sim.ctle_test_eval `
+  --phase2 data\ml_equalizer\phase2-v1 `
+  --phase3 data\ml_equalizer\phase3-v1 `
+  --output data\ml_equalizer\phase3-test-v1
+```
+
+In WSL:
+
+```bash
+if [ -e data/ml_equalizer/phase3-test-v1 ]; then
+  echo "Output already exists; select a new output path."
+else
+  python3 -m serdes_sim.ctle_test_eval \
+    --phase2 data/ml_equalizer/phase2-v1 \
+    --phase3 data/ml_equalizer/phase3-v1 \
+    --output data/ml_equalizer/phase3-test-v1
+fi
+```
+
+This performs exhaustive catalog measurements on the 18 frozen test
+scenarios after policy selection, then reports ranking regret, prediction
+error, LTP diagnostics, fallback behavior, and modeled candidate-evaluation
+budgets. This requires up to 2,250 full candidate evaluations and prints
+per-scenario progress. It writes held-out outcomes to a separate directory;
+never merge these rows into Phase 2 training data. There is no fixed SNR
+acceptance or LTP guardrail threshold, so threshold-dependent Top-K
+success/recall is not reported.
+
+To also run the selected-policy and coarse-to-fine candidates through the
+independent PRBS31 BERT-style check, add `--verify-ber`:
+
+```powershell
+python -m serdes_sim.ctle_test_eval `
+  --phase2 data\ml_equalizer\phase2-v1 `
+  --phase3 data\ml_equalizer\phase3-v1 `
+  --output data\ml_equalizer\phase3-test-v1 `
+  --verify-ber
+```
+
+This adds selected-candidate verification runtime and is reported separately
+from acquisition cost. The output directory must not already exist.

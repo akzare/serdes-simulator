@@ -287,6 +287,9 @@ Generate Phase 2 labels with:
 python -m serdes_sim.ctle_dataset --output data/ml_equalizer/phase2-v1
 ```
 
+For environment setup, platform-specific command variants, and output
+behavior, see [`ML_EQUALIZER_COMMANDS.md`](ML_EQUALIZER_COMMANDS.md).
+
 The output directory must not already exist. The generator processes only the
 45 training and 18 validation scenarios; it records the held-out test-family
 definitions in the manifest but emits no test labels or test feature rows.
@@ -307,6 +310,46 @@ benchmark/dataset/catalog versions, split policy, feature and target schema,
 evaluator configuration, software versions, scenario parameters, and
 reconstructible child-seed metadata. No FFE-tap initialization targets or ML
 model artifacts are generated in Phase 2.
+
+## Phase 3 ranker training
+
+The Phase 3 trainer reads only `candidate_labels.csv`,
+`scenario_baselines.csv`, and `manifest.json` from the Phase 2 output. It uses
+only the manifest's `model_feature_columns` as inputs and rejects any rows
+outside the train/validation splits. It compares:
+
+- standardized Ridge regression (`alpha=1`);
+- Extra Trees (`100` trees, `min_samples_leaf=2`, `max_leaf_nodes=32`);
+- a standardized MLP with hidden layers `(16, 16)`.
+
+All model fitting uses training scenarios only for comparison. Validation
+reports candidate-level prediction MAE/RMSE, top-1 regret, top-5 shortlist
+regret, fallback-aware policy regret, candidate evaluation and symbol budgets,
+and per-family results. Model selection minimizes mean validation top-5 policy
+regret, then validation RMSE, then stable model ID. The selected model is
+refit on train plus validation only after model selection. The output stores
+only the selected artifact; the report records fit/inference time, its model
+size, library versions, model settings, source artifact hashes, and the
+selection decision. The report lists common reference-symbol counts separately
+and uses conservative candidate/adaptation/measurement upper bounds when
+fallback follows invalid shortlist measurements.
+
+The deterministic policy ranks predicted scores descending with candidate ID
+as the tie-break, measures the top five, and selects the best valid measured
+candidate. It falls back to coarse-to-fine when any input is outside the
+inclusive training feature min/max envelope, or when all measured shortlist
+outcomes are invalid. This support-envelope rule is a simple OOD check, not a
+calibrated probability of correctness. No fixed SNR acceptance or LTP
+guardrail threshold is specified; therefore, Phase 3 does not report
+threshold-dependent Top-K success/recall or claim link acceptance.
+
+The trainer does not load, generate, or score test-family outcomes. After
+freezing the produced `model_selection.json` and comparison report, the
+separate `serdes_sim.ctle_test_eval` command evaluates the policy on the
+held-out families and writes test outcomes separately. Optional selected-
+candidate PRBS31 checks are reported independently from acquisition cost.
+Test outcomes must not feed training, model selection, fallback criteria, or
+policy changes.
 
 ## Phase 1B extension profiles
 

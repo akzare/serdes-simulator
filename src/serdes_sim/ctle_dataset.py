@@ -112,22 +112,36 @@ class Phase2DatasetSummary:
 
 
 def phase2_scenarios() -> tuple[Phase2Scenario, ...]:
-    """Return only the frozen train/validation scenarios; test families stay untouched."""
+    """Return the frozen train/validation scenarios, excluding test families."""
     scenarios: list[Phase2Scenario] = []
     for split, families in (
         ("train", TRAIN_FAMILIES),
         ("validation", VALIDATION_FAMILIES),
     ):
-        for loss_db, skin_fraction in families:
-            for noise_sigma in NOISE_SIGMAS:
-                for seed in ROOT_SEEDS:
-                    scenario = CtleScenario(loss_db, skin_fraction, noise_sigma, seed)
-                    scenario_id = (
-                        f"loss-{int(loss_db):02d}-skin-{int(round(skin_fraction * 100)):03d}"
-                        f"-noise-{int(round(noise_sigma * 100)):02d}-seed-{seed}"
-                    )
-                    scenarios.append(Phase2Scenario(scenario_id, split, scenario))
+        scenarios.extend(_scenarios_for(split, families))
     return tuple(scenarios)
+
+
+def phase3_test_scenarios() -> tuple[Phase2Scenario, ...]:
+    """Return the frozen held-out scenarios for post-policy final evaluation."""
+    return tuple(_scenarios_for("test", TEST_FAMILIES))
+
+
+def _scenarios_for(
+    split: str,
+    families: tuple[tuple[float, float], ...],
+) -> list[Phase2Scenario]:
+    scenarios = []
+    for loss_db, skin_fraction in families:
+        for noise_sigma in NOISE_SIGMAS:
+            for seed in ROOT_SEEDS:
+                scenario = CtleScenario(loss_db, skin_fraction, noise_sigma, seed)
+                scenario_id = (
+                    f"loss-{int(loss_db):02d}-skin-{int(round(skin_fraction * 100)):03d}"
+                    f"-noise-{int(round(noise_sigma * 100)):02d}-seed-{seed}"
+                )
+                scenarios.append(Phase2Scenario(scenario_id, split, scenario))
+    return scenarios
 
 
 def generate_phase2_dataset(

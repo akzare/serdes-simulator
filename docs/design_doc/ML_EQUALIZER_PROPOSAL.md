@@ -639,7 +639,12 @@ and acquisition performance:
 
 **Deliverable:** an experimental result that distinguishes ranking accuracy
 from end-to-end acquisition benefit and reports wins, ties, losses, and
-fallbacks.
+fallbacks. The Phase 3 trainer compares Ridge, Extra Trees, and a small MLP
+using the Phase 2 feature whitelist, freezes a deterministic top-five policy
+and training-support fallback from train/validation results, and writes a
+reproducible model-selection report. Test-family outcomes remain unopened at
+this stage; the separate held-out evaluation is run only after that policy is
+frozen.
 
 For final offline scoring only, exhaustive catalog outcomes may be
 calculated on held-out test scenarios after the model and selection policy
