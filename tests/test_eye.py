@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from serdes_sim.eye import eye_heights, soft_level_stats
+from serdes_sim.eye import electrical_eye_snr_db, eye_heights, soft_level_stats
 
 
 def test_stats_recover_known_gaussian_clusters():
@@ -17,6 +17,19 @@ def test_stats_recover_known_gaussian_clusters():
 def test_eye_heights_match_closed_form():
     heights = eye_heights([-3, -1, 1, 3], [0.2, 0.2, 0.2, 0.2], n_sigma=3.0)
     assert np.allclose(heights, 2.0 - 6 * 0.2)
+
+
+def test_electrical_eye_snr_matches_the_declared_formula():
+    snr = electrical_eye_snr_db([-3, -1, 1, 3], [0.1, 0.2, 0.3, 0.4])
+    expected = 10 * np.log10(0.5 * np.diff([-3, -1, 1, 3]) ** 2 / np.array([0.05, 0.13, 0.25]))
+    assert np.allclose(snr, expected)
+
+
+def test_electrical_eye_snr_rejects_invalid_level_statistics():
+    with pytest.raises(ValueError):
+        electrical_eye_snr_db([-3, -1, 1, 1], [0.1] * 4)
+    with pytest.raises(ValueError):
+        electrical_eye_snr_db([-3, -1, 1, 3], [0.1, -0.1, 0.1, 0.1])
 
 
 def test_closed_eye_is_negative():
