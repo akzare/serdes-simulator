@@ -48,5 +48,5 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e ".[dev,notebooks]"
+      - run: python -m pip install -e ".[dev,notebooks,ml]"
       - run: python -m pytest -q

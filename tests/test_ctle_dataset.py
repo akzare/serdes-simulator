@@ -10,6 +10,7 @@ from serdes_sim.ctle_dataset import (
     Phase2Scenario,
     generate_phase2_dataset,
     phase2_scenarios,
+    phase3_test_scenarios,
 )
 
 
@@ -34,6 +35,17 @@ def test_phase2_scenarios_match_frozen_train_and_validation_partitions():
     assert sum(item.split == "validation" for item in scenarios) == 18
     assert all(item.split != "test" for item in scenarios)
     assert len({item.scenario_id for item in scenarios}) == 63
+
+
+def test_phase3_test_scenarios_are_frozen_and_separate():
+    development = phase2_scenarios()
+    held_out = phase3_test_scenarios()
+
+    assert len(held_out) == 18
+    assert all(item.split == "test" for item in held_out)
+    assert not {item.scenario_id for item in development} & {
+        item.scenario_id for item in held_out
+    }
 
 
 def test_dataset_writes_exhaustive_labels_baselines_and_reproducibility_manifest(tmp_path):
