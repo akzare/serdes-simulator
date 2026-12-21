@@ -62,6 +62,34 @@ def lossy_channel_impulse(loss_db: float, samples_per_ui: int = 16, n_fft: int =
     return minimum_phase_impulse(lossy_channel_magnitude(freqs, loss_db, skin_fraction), n_fft)
 
 
+def add_delayed_echo(
+    impulse,
+    rho: float,
+    delay_ui: int,
+    samples_per_ui: int,
+) -> np.ndarray:
+    """Add a scaled, integer-UI delayed copy of a channel impulse response."""
+    h = np.asarray(impulse, dtype=float)
+    if h.ndim != 1 or h.size == 0 or not np.isfinite(h).all():
+        raise ValueError("impulse must be a non-empty finite 1-D array")
+    if not np.isfinite(rho) or abs(rho) >= 1:
+        raise ValueError("rho must be finite and satisfy abs(rho) < 1")
+    if isinstance(delay_ui, bool) or not isinstance(delay_ui, (int, np.integer)) or delay_ui < 1:
+        raise ValueError("delay_ui must be a positive integer")
+    if (
+        isinstance(samples_per_ui, bool)
+        or not isinstance(samples_per_ui, (int, np.integer))
+        or samples_per_ui < 1
+    ):
+        raise ValueError("samples_per_ui must be a positive integer")
+
+    delay_samples = int(delay_ui) * int(samples_per_ui)
+    result = np.zeros(h.size + delay_samples)
+    result[: h.size] += h
+    result[delay_samples:] += rho * h
+    return result
+
+
 def isi_ratio_vs_phase(impulse, samples_per_ui: int, n_pre: int = 2, n_post: int = 30) -> np.ndarray:
     """ISI-to-main-cursor ratio for every sampling phase (0 .. samples_per_ui - 1).
 

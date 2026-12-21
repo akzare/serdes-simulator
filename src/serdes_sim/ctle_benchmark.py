@@ -8,7 +8,7 @@ from typing import Callable
 import numpy as np
 
 from .adapt import decision_delay, lms_ffe_dfe
-from .channel import lossy_channel_impulse, ui_pulse_response
+from .channel import add_delayed_echo, lossy_channel_impulse, ui_pulse_response
 from .ctle_cascade import (
     ThreeStageCtle,
     apply_ctle_cascade,
@@ -17,8 +17,38 @@ from .ctle_cascade import (
     three_stage_ctle_catalog,
 )
 from .equalizers import ffe_output
-from .eye import electrical_eye_snr_db, soft_level_stats
+from .eye import HistogramLtp, electrical_eye_snr_db, histogram_ltp, soft_level_stats
+from .link import LinkConfig, LinkResult, simulate_prbs_link
 from .signal import symbols_to_levels
+
+
+@dataclass(frozen=True)
+class EchoImpairment:
+    rho: float
+    delay_ui: int
+
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.rho) or abs(self.rho) > 0.1 or self.rho == 0:
+            raise ValueError("benchmark echo rho must be non-zero and within +/-0.10")
+        if (
+            isinstance(self.delay_ui, bool)
+            or not isinstance(self.delay_ui, (int, np.integer))
+            or self.delay_ui not in (2, 5)
+        ):
+            raise ValueError("benchmark echo delay_ui must be 2 or 5")
+
+
+@dataclass(frozen=True)
+class AggressorImpairment:
+    coupling_taps: tuple[float, ...] = (0.08, 0.04)
+
+    def __post_init__(self) -> None:
+        taps = np.asarray(self.coupling_taps, dtype=float)
+        if taps.ndim != 1 or taps.size == 0 or not np.isfinite(taps).all():
+            raise ValueError("aggressor coupling_taps must be a non-empty finite sequence")
+        if not np.any(taps):
+            raise ValueError("aggressor coupling_taps must contain a non-zero tap")
+        object.__setattr__(self, "coupling_taps", tuple(float(tap) for tap in taps))
 
 
 @dataclass(frozen=True)
@@ -27,6 +57,8 @@ class CtleScenario:
     skin_fraction: float
     noise_sigma: float
     seed: int
+    echo: EchoImpairment | None = None
+    aggressor: AggressorImpairment | None = None
 
     def __post_init__(self) -> None:
         values = (self.loss_db, self.skin_fraction, self.noise_sigma)
@@ -38,8 +70,12 @@ class CtleScenario:
             raise ValueError("skin_fraction must be between 0 and 1")
         if self.noise_sigma < 0:
             raise ValueError("noise_sigma must be non-negative")
-        if self.seed < 0:
-            raise ValueError("seed must be non-negative")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, (int, np.integer)) or self.seed < 0:
+            raise ValueError("seed must be a non-negative integer")
+        if self.echo is not None and not isinstance(self.echo, EchoImpairment):
+            raise ValueError("echo must be an EchoImpairment")
+        if self.aggressor is not None and not isinstance(self.aggressor, AggressorImpairment):
+            raise ValueError("aggressor must be an AggressorImpairment")
 
 
 @dataclass(frozen=True)
@@ -100,6 +136,7 @@ class CandidateEvaluation:
     training_mse: float
     valid: bool = True
     invalid_reason: str | None = None
+    ltp: HistogramLtp | None = None
 
 
 @dataclass(frozen=True)
@@ -111,12 +148,15 @@ class CoarseToFineResult:
 
 @dataclass(frozen=True)
 class _PreparedScenario:
+    _scenario: CtleScenario = field(repr=False)
     _channel_impulse: np.ndarray = field(repr=False)
     features: ReferenceFeatures
     _adaptation_symbols: np.ndarray = field(repr=False)
     _adaptation_noise: np.ndarray = field(repr=False)
+    _adaptation_aggressor: np.ndarray | None = field(repr=False)
     _measurement_symbols: np.ndarray = field(repr=False)
     _measurement_noise: np.ndarray = field(repr=False)
+    _measurement_aggressor: np.ndarray | None = field(repr=False)
 
 
 def estimate_reference_features(
@@ -158,12 +198,26 @@ def _received_samples(
     white_noise: np.ndarray,
     pulse: np.ndarray,
     noise_taps: np.ndarray,
+    interference: np.ndarray | None = None,
 ) -> np.ndarray:
     n_samples = levels.size
     signal_samples = np.convolve(levels, pulse)[:n_samples]
     shaped_noise = np.convolve(white_noise, noise_taps)
     noise_start = noise_taps.size - 1
-    return signal_samples + shaped_noise[noise_start : noise_start + n_samples]
+    received = signal_samples + shaped_noise[noise_start : noise_start + n_samples]
+    if interference is not None:
+        received += interference
+    return received
+
+
+def _aggressor_waveform(
+    symbols: np.ndarray,
+    impairment: AggressorImpairment | None,
+) -> np.ndarray | None:
+    if impairment is None:
+        return None
+    levels = symbols_to_levels(symbols).astype(float)
+    return np.convolve(levels, np.asarray(impairment.coupling_taps, dtype=float))[: symbols.size]
 
 
 class CtleCandidateEvaluator:
@@ -182,7 +236,7 @@ class CtleCandidateEvaluator:
                 round(scenario.noise_sigma * 10_000),
             ]
         )
-        rngs = [np.random.default_rng(child) for child in seed_sequence.spawn(6)]
+        rngs = [np.random.default_rng(child) for child in seed_sequence.spawn(9)]
         reference_symbols = rngs[0].integers(0, 4, config.reference_symbols)
         reference_noise = rngs[1].normal(
             0.0, scenario.noise_sigma, config.reference_symbols + config.noise_taps - 1
@@ -195,12 +249,31 @@ class CtleCandidateEvaluator:
         measurement_noise = rngs[5].normal(
             0.0, scenario.noise_sigma, config.measurement_symbols + config.noise_taps - 1
         )
+        reference_aggressor_symbols = rngs[6].integers(0, 4, config.reference_symbols)
+        adaptation_aggressor_symbols = rngs[7].integers(0, 4, config.adaptation_symbols)
+        measurement_aggressor_symbols = rngs[8].integers(0, 4, config.measurement_symbols)
 
         channel = lossy_channel_impulse(
             scenario.loss_db,
             config.samples_per_ui,
             config.channel_fft_size,
             scenario.skin_fraction,
+        )
+        if scenario.echo is not None:
+            channel = add_delayed_echo(
+                channel,
+                scenario.echo.rho,
+                scenario.echo.delay_ui,
+                config.samples_per_ui,
+            )
+        reference_aggressor = _aggressor_waveform(
+            reference_aggressor_symbols, scenario.aggressor
+        )
+        adaptation_aggressor = _aggressor_waveform(
+            adaptation_aggressor_symbols, scenario.aggressor
+        )
+        measurement_aggressor = _aggressor_waveform(
+            measurement_aggressor_symbols, scenario.aggressor
         )
         reference_candidate = center_ctle_candidate()
         reference_pulse, cursor = self._candidate_pulse(channel, reference_candidate)
@@ -210,16 +283,20 @@ class CtleCandidateEvaluator:
             reference_noise,
             reference_pulse,
             reference_noise_taps,
+            reference_aggressor,
         )
         features = estimate_reference_features(reference_symbols, reference_rx, cursor)
 
         return _PreparedScenario(
+            _scenario=scenario,
             _channel_impulse=channel,
             features=features,
             _adaptation_symbols=adaptation_symbols,
             _adaptation_noise=adaptation_noise,
+            _adaptation_aggressor=adaptation_aggressor,
             _measurement_symbols=measurement_symbols,
             _measurement_noise=measurement_noise,
+            _measurement_aggressor=measurement_aggressor,
         )
 
     def evaluate(
@@ -232,7 +309,11 @@ class CtleCandidateEvaluator:
         noise_taps = self._noise_taps(candidate)
         adaptation_levels = symbols_to_levels(prepared._adaptation_symbols).astype(float)
         adaptation_rx = _received_samples(
-            adaptation_levels, prepared._adaptation_noise, pulse, noise_taps
+            adaptation_levels,
+            prepared._adaptation_noise,
+            pulse,
+            noise_taps,
+            prepared._adaptation_aggressor,
         )
         trained = lms_ffe_dfe(
             adaptation_rx,
@@ -245,7 +326,11 @@ class CtleCandidateEvaluator:
 
         measurement_levels = symbols_to_levels(prepared._measurement_symbols).astype(float)
         measurement_rx = _received_samples(
-            measurement_levels, prepared._measurement_noise, pulse, noise_taps
+            measurement_levels,
+            prepared._measurement_noise,
+            pulse,
+            noise_taps,
+            prepared._measurement_aggressor,
         )
         equalized = ffe_output(measurement_rx, trained.ffe)
         delay = decision_delay(cursor, config.ffe_pre)
@@ -262,6 +347,7 @@ class CtleCandidateEvaluator:
             counts = np.bincount(symbols, minlength=4)[:4]
             if np.any(counts < 2):
                 invalid_reason = "measurement has fewer than two samples for a PAM4 level"
+        ltp = histogram_ltp(soft)
 
         if invalid_reason is not None:
             return CandidateEvaluation(
@@ -271,6 +357,7 @@ class CtleCandidateEvaluator:
                 training_mse=training_mse,
                 valid=False,
                 invalid_reason=invalid_reason,
+                ltp=ltp,
             )
 
         means, stds = soft_level_stats(soft, symbols)
@@ -282,6 +369,7 @@ class CtleCandidateEvaluator:
                 training_mse=training_mse,
                 valid=False,
                 invalid_reason="PAM4 level means are not strictly increasing",
+                ltp=ltp,
             )
         eye_snr = electrical_eye_snr_db(means, stds)
 
@@ -290,6 +378,58 @@ class CtleCandidateEvaluator:
             per_eye_snr_db=tuple(float(value) for value in eye_snr),
             minimum_eye_snr_db=float(np.min(eye_snr)),
             training_mse=training_mse,
+            ltp=ltp,
+        )
+
+    def verify_prbs(
+        self,
+        prepared: _PreparedScenario,
+        candidate: ThreeStageCtle,
+        n_bits: int = 1_048_576,
+        order: int = 31,
+        train_seed: int = 1,
+        test_seed: int = 2,
+        warmup_symbols: int = 128,
+    ) -> LinkResult:
+        """Run independent PRBS BERT validation; this result is not for selection."""
+        if isinstance(n_bits, bool) or not isinstance(n_bits, (int, np.integer)):
+            raise ValueError("n_bits must be an even positive integer")
+        if n_bits < 2 or n_bits % 2:
+            raise ValueError("n_bits must be an even positive integer for PAM4")
+
+        scenario = prepared._scenario
+        pulse, cursor = self._candidate_pulse(prepared._channel_impulse, candidate)
+        noise_taps = self._noise_taps(candidate) * scenario.noise_sigma
+        noise_seed = int(
+            np.random.SeedSequence([scenario.seed, 0xB37]).generate_state(1)[0]
+        )
+        aggressor_seed = int(
+            np.random.SeedSequence([scenario.seed, 0xA991]).generate_state(1)[0]
+        )
+        config = LinkConfig(
+            pulse=pulse,
+            cursor=cursor,
+            noise_sigma=1.0,
+            n_train=self.config.adaptation_symbols,
+            n_test=n_bits // 2,
+            ffe_pre=self.config.ffe_pre,
+            ffe_post=self.config.ffe_post,
+            mu=self.config.nlms_mu,
+            seed=noise_seed,
+            noise_taps=tuple(float(tap) for tap in noise_taps),
+            aggressor_coupling=(
+                None
+                if scenario.aggressor is None
+                else scenario.aggressor.coupling_taps
+            ),
+            aggressor_seed=aggressor_seed,
+        )
+        return simulate_prbs_link(
+            config,
+            order=order,
+            train_seed=train_seed,
+            test_seed=test_seed,
+            warmup_symbols=warmup_symbols,
         )
 
     def _candidate_pulse(

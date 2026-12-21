@@ -1,7 +1,12 @@
 import numpy as np
 import pytest
 
-from serdes_sim.eye import electrical_eye_snr_db, eye_heights, soft_level_stats
+from serdes_sim.eye import (
+    electrical_eye_snr_db,
+    eye_heights,
+    histogram_ltp,
+    soft_level_stats,
+)
 
 
 def test_stats_recover_known_gaussian_clusters():
@@ -30,6 +35,88 @@ def test_electrical_eye_snr_rejects_invalid_level_statistics():
         electrical_eye_snr_db([-3, -1, 1, 1], [0.1] * 4)
     with pytest.raises(ValueError):
         electrical_eye_snr_db([-3, -1, 1, 3], [0.1, -0.1, 0.1, 0.1])
+
+
+def test_histogram_ltp_reports_separated_unequal_levels_and_censors_empty_valleys():
+    rng = np.random.default_rng(12)
+    samples = np.concatenate(
+        [
+            rng.normal(center, 0.12, count)
+            for center, count in zip((-9.0, -3.0, 3.0, 9.0), (2000, 3000, 4000, 5000))
+        ]
+    )
+
+    result = histogram_ltp(samples)
+
+    assert result.valid
+    assert result.per_eye_db is not None
+    assert result.minimum_eye_db is not None
+    assert len(result.peak_counts) == 4
+    assert len(result.valley_counts) == 3
+    assert all(result.censored_eyes)
+    assert result.minimum_eye_db == 60.0
+    assert result.valley_counts == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    "samples,reason",
+    [
+        (np.zeros(1000), "fewer than four distinct histogram peaks"),
+        (
+            np.concatenate(
+                [
+                    np.random.default_rng(20 + i).normal(center, 0.12, 2000)
+                    for i, center in enumerate((-12.0, -6.0, 0.0, 6.0, 12.0))
+                ]
+            ),
+            "additional histogram peaks make the level assignment ambiguous",
+        ),
+        (np.array([-33.0, -1.0, 1.0, 33.0]), "samples fall outside the fixed histogram range"),
+    ],
+)
+def test_histogram_ltp_marks_missing_ambiguous_and_out_of_range_data_invalid(samples, reason):
+    result = histogram_ltp(samples)
+
+    assert not result.valid
+    assert result.invalid_reason == reason
+    assert result.per_eye_db is None
+    if "ambiguous" in reason:
+        assert len(result.peak_counts) == 5
+        assert len(result.valley_counts) == 4
+
+
+def test_histogram_ltp_rejects_overlapping_levels():
+    rng = np.random.default_rng(7)
+    samples = np.concatenate(
+        [rng.normal(center, 2.5, 4000) for center in (-1.5, -0.5, 0.5, 1.5)]
+    )
+
+    result = histogram_ltp(samples)
+
+    assert not result.valid
+    assert result.invalid_reason in (
+        "fewer than four distinct histogram peaks",
+        "additional histogram peaks make the level assignment ambiguous",
+    )
+
+
+def test_histogram_ltp_uses_raw_peak_and_valley_counts():
+    rng = np.random.default_rng(42)
+    samples = np.concatenate(
+        [rng.normal(center, 0.7, 30_000) for center in (-6.0, -2.0, 2.0, 6.0)]
+    )
+
+    result = histogram_ltp(samples)
+
+    assert result.valid
+    assert result.per_eye_db is not None
+    expected = [
+        10 * np.log10(min(result.peak_counts[i : i + 2]) / result.valley_counts[i])
+        for i in range(3)
+    ]
+    assert all(count > 0 for count in result.valley_counts)
+    assert np.allclose(result.per_eye_db, expected)
+    assert not any(result.censored_eyes)
 
 
 def test_closed_eye_is_negative():

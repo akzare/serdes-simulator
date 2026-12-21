@@ -1,9 +1,10 @@
 import numpy as np
+import pytest
 from scipy.stats import norm
 
 from serdes_sim.channel import lossy_channel_impulse, ui_pulse_response
 from serdes_sim.eye import eye_heights, soft_level_stats
-from serdes_sim.link import LinkConfig, simulate_link
+from serdes_sim.link import LinkConfig, received_samples, simulate_link, simulate_prbs_link
 
 
 def _cfg(pulse, cursor, sigma, **kw):
@@ -127,8 +128,6 @@ def test_partial_response_target_is_used_by_the_mlse_detector():
 
 
 def test_invalid_receiver_options_raise():
-    import pytest
-
     for kwargs in (
         dict(dfe_taps=2, mlse_memory=1),
         dict(target=(1.0, 0.5)),  # target without MLSE
@@ -153,11 +152,69 @@ def test_colored_noise_taps_change_the_noise_and_keep_runs_reproducible():
 
 
 def test_received_samples_is_the_pulse_response_plus_seeded_noise():
-    from serdes_sim.link import received_samples
-
     lv = np.array([3.0, -1.0, 1.0, -3.0])
     clean = received_samples(lv, [1.0, 0.5], 0.0, np.random.default_rng(0))
     assert np.allclose(clean, [3.0, 0.5, 0.5, -2.5])
     a = received_samples(lv, [1.0, 0.5], 0.2, np.random.default_rng(1))
     b = received_samples(lv, [1.0, 0.5], 0.2, np.random.default_rng(1))
     assert np.array_equal(a, b) and not np.allclose(a, clean)
+
+
+def test_received_samples_adds_symbol_rate_interference():
+    received = received_samples(
+        [1.0, -1.0, 3.0],
+        [1.0],
+        0.0,
+        np.random.default_rng(1),
+        interference=[0.1, 0.2, 0.3],
+    )
+
+    assert np.allclose(received, [1.1, -0.8, 3.3])
+
+
+def test_prbs_link_reports_exact_checked_bits_and_known_alignment():
+    result = simulate_prbs_link(
+        _cfg([1.0], 0, 0.0, ffe_pre=0, ffe_post=0, n_train=512, n_test=1000),
+        order=7,
+        train_seed=1,
+        test_seed=2,
+        warmup_symbols=128,
+    )
+
+    assert result.prbs_order == 7
+    assert result.prbs_train_seed == 1
+    assert result.prbs_test_seed == 2
+    assert result.warmup_symbols == 128
+    assert result.n_bits == 2000
+    assert result.bit_errors == 0
+    assert result.symbol_error_runs == ()
+
+
+def test_prbs_link_rejects_reused_training_and_test_seed():
+    with pytest.raises(ValueError, match="seeds must differ"):
+        simulate_prbs_link(
+            _cfg([1.0], 0, 0.0, ffe_pre=0, ffe_post=0, n_train=512, n_test=1000),
+            order=7,
+            train_seed=1,
+            test_seed=1,
+        )
+
+
+def test_symbol_rate_aggressor_is_reproducible_in_the_link():
+    cfg = _cfg(
+        [1.0],
+        0,
+        0.0,
+        ffe_pre=0,
+        ffe_post=0,
+        n_train=2000,
+        n_test=5000,
+        aggressor_coupling=(0.08, 0.04),
+        aggressor_seed=9,
+    )
+
+    first = simulate_link(cfg)
+    second = simulate_link(cfg)
+
+    assert first.bit_errors == second.bit_errors
+    assert np.array_equal(first.ffe, second.ffe)
