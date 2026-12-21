@@ -570,11 +570,13 @@ baseline with reproducible minimum-eye SNR results.
 
 ### Phase 1B — Add secondary metrics and impairment coverage
 
-Add histogram LTP with finite-sample and failure-case tests (separated and
-overlapping levels, unequal populations, ambiguous/missing peaks, and empty
-valleys), then integrate PRBS source/checker support for independent pre-FEC
-BER validation. Add the source-informed echo and symbol-rate synthetic
-aggressor-coupling scenarios only after the Phase 1A baseline is stable.
+Add the fixed-procedure simulator-specific histogram LTP, known-aligned PRBS
+source/checker for independent pre-FEC BER, and separate controlled echo and
+symbol-rate aggressor profiles. Fix each procedure and its measurement budget
+before generating data, and keep LTP out of the selection score until a
+guardrail threshold has been validated. The exact Phase 1B profiles are
+specified in
+[`ML_EQUALIZER_BENCHMARK_3STAGE_V1.md`](ML_EQUALIZER_BENCHMARK_3STAGE_V1.md).
 Keep full multiport S-parameter crosstalk, fractional-UI timing, RLM/driver
 nonlinearity, RJ/SJ, CDR, ADC behavior, and CMIS FERC/SEWmax telemetry as
 separately validated future extensions; do not represent them as ordinary
@@ -850,13 +852,13 @@ delay, pulse undershoot, long tails and noise can change the eye and BER.
 
 | Area | Present building block | Gap for the architecture profiles |
 |---|---|---|
-| PAM4 and patterns | Gray-coded PAM4 mapping; standalone PRBS generator | PRBS is not yet a source/checker integrated with `simulate_link`; PRQS is absent |
+| PAM4 and patterns | Gray-coded PAM4 mapping; PRBS source/checker integrated with `simulate_link` for known-alignment BERT | PRQS and hardware-style checker resynchronization are absent |
 | TX FFE | `three_tap_tx` helper exists | TX FFE and driver/gain are not explicit tunable stages in the end-to-end link config |
-| Channel | Synthetic minimum-phase `sqrt(f) + f` loss; optional local single-channel S-parameter response | No synthetic reflection/echo family or cross-lane aggressor mixing |
+| Channel | Synthetic minimum-phase `sqrt(f) + f` loss; controlled delayed echo and reduced symbol-rate aggressor profile; optional local single-channel S-parameter response | No full multiport S-parameter crosstalk or hardware-calibrated coupling model |
 | CTLE | Ideal one-zero/two-pole analog response and single-stage grid tuner | No HF/MF chain, stage-specific knobs, buffer/load response, internal stage noise or nonlinear AFE |
 | RX DSP | NLMS/least-squares FFE, optional DFE and MLSE | DFE training uses known symbols; it does not model all decision-directed hardware convergence effects |
 | PAM4 thresholds | Adaptive slicer and batch level estimators exist | No auxiliary/edge sampler bank or CDR timing loop |
-| Noise/timing/metrics | White AWGN, optional CTLE-shaped noise, symbol-spaced link, BER counts/intervals, eye and slicer statistics | No aggressor coupling, RJ/SJ/DCD or CDR; no ADC model, integrated PRBS BERT path, or exact end-to-end CMIS FEC interval telemetry |
+| Noise/timing/metrics | White AWGN, optional CTLE-shaped noise, symbol-spaced link, eye/SNR/LTP, BER counts/intervals, and PRBS BERT-style validation | No RJ/SJ/DCD or CDR; no ADC model or exact end-to-end CMIS FEC interval telemetry |
 
 These are simulator capabilities, not claims about a commercial receiver.
 The thesis is particularly useful as an AFE reference, but it explicitly

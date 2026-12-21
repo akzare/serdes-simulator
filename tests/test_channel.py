@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from serdes_sim.channel import (
+    add_delayed_echo,
     cascade,
     lossy_channel_impulse,
     lossy_channel_magnitude,
@@ -79,6 +80,22 @@ def test_cascade_convolves_and_adds_cursors():
     taps, cursor = cascade([0.1, 0.8, 0.1], 1, [1.0, 0.5], 0)
     assert np.allclose(taps, np.convolve([0.1, 0.8, 0.1], [1.0, 0.5]))
     assert cursor == 1
+
+
+def test_delayed_echo_adds_scaled_copy_at_the_declared_ui_delay():
+    response = add_delayed_echo([1.0, 0.5], rho=-0.1, delay_ui=2, samples_per_ui=4)
+
+    assert response.size == 10
+    assert np.allclose(response[:2], [1.0, 0.5])
+    assert np.allclose(response[8:], [-0.1, -0.05])
+    assert np.all(response[2:8] == 0.0)
+
+
+def test_delayed_echo_rejects_invalid_settings():
+    with pytest.raises(ValueError):
+        add_delayed_echo([1.0], rho=1.0, delay_ui=2, samples_per_ui=4)
+    with pytest.raises(ValueError):
+        add_delayed_echo([1.0], rho=0.1, delay_ui=0, samples_per_ui=4)
 
 
 def test_invalid_inputs_raise():

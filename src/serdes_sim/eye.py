@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
+from scipy.signal import find_peaks
 
 from .signal import LEVELS
+
+
+@dataclass(frozen=True)
+class HistogramLtp:
+    per_eye_db: tuple[float, float, float] | None
+    minimum_eye_db: float | None
+    peak_counts: tuple[int, ...]
+    valley_counts: tuple[int, ...]
+    censored_eyes: tuple[bool, bool, bool]
+    valid: bool
+    invalid_reason: str | None = None
 
 
 def soft_level_stats(soft, tx_symbols):
@@ -54,6 +68,144 @@ def electrical_eye_snr_db(means, stds) -> np.ndarray:
         where=variance > 0,
     )
     return 10.0 * np.log10(snr)
+
+
+def histogram_ltp(
+    samples,
+    num_bins: int = 512,
+    value_range: tuple[float, float] = (-32.0, 32.0),
+    smooth_bins: int = 5,
+    max_ltp_db: float = 60.0,
+) -> HistogramLtp:
+    """Measure fixed-range per-eye peak/valley occupancy ratios.
+
+    This simulator-specific metric is not a CMIS compliance measurement.
+    """
+    samples = np.asarray(samples, dtype=float)
+    if samples.ndim != 1:
+        raise ValueError("samples must be one-dimensional")
+    if (
+        isinstance(num_bins, bool)
+        or not isinstance(num_bins, (int, np.integer))
+        or num_bins < 8
+        or isinstance(smooth_bins, bool)
+        or not isinstance(smooth_bins, (int, np.integer))
+        or smooth_bins < 1
+        or smooth_bins % 2 == 0
+        or smooth_bins > num_bins
+    ):
+        raise ValueError("num_bins must be >= 8 and smooth_bins must be positive and odd")
+    limits = np.asarray(value_range, dtype=float)
+    if limits.shape != (2,) or not np.isfinite(limits).all() or limits[0] >= limits[1]:
+        raise ValueError("value_range must contain two finite increasing limits")
+    if not np.isfinite(max_ltp_db) or max_ltp_db <= 0:
+        raise ValueError("max_ltp_db must be finite and positive")
+
+    if samples.size < 4:
+        reason = "too few samples to estimate histogram peaks"
+    elif not np.isfinite(samples).all():
+        reason = "samples are not finite"
+    elif np.any((samples < limits[0]) | (samples > limits[1])):
+        reason = "samples fall outside the fixed histogram range"
+    else:
+        reason = ""
+    if reason:
+        return HistogramLtp(None, None, (), (), (False, False, False), False, reason)
+
+    counts, _ = np.histogram(
+        samples,
+        bins=int(num_bins),
+        range=(float(limits[0]), float(limits[1])),
+    )
+    smoothed = np.convolve(
+        counts.astype(float),
+        np.ones(smooth_bins, dtype=float) / smooth_bins,
+        mode="same",
+    )
+    peaks, _ = find_peaks(
+        smoothed,
+        distance=4,
+        prominence=max(float(smoothed.max()) * 0.01, 0.5),
+    )
+    ordered_peaks = np.sort(peaks)
+    observed_peak_counts = tuple(int(counts[index]) for index in ordered_peaks)
+    observed_valley_counts = tuple(
+        int(np.min(counts[left + 1 : right]))
+        for left, right in zip(ordered_peaks[:-1], ordered_peaks[1:])
+        if right - left > 1
+    )
+    if peaks.size < 4:
+        return HistogramLtp(
+            None,
+            None,
+            observed_peak_counts,
+            observed_valley_counts,
+            (False, False, False),
+            False,
+            "fewer than four distinct histogram peaks",
+        )
+
+    ranked = sorted(peaks, key=lambda index: (-smoothed[index], index))
+    selected = np.sort(ranked[:4])
+    weakest_peak = min(smoothed[index] for index in selected)
+    if any(smoothed[index] >= 0.5 * weakest_peak for index in ranked[4:]):
+        return HistogramLtp(
+            None,
+            None,
+            observed_peak_counts,
+            observed_valley_counts,
+            (False, False, False),
+            False,
+            "additional histogram peaks make the level assignment ambiguous",
+        )
+    if np.min(np.diff(selected)) < 4:
+        return HistogramLtp(
+            None,
+            None,
+            observed_peak_counts,
+            observed_valley_counts,
+            (False, False, False),
+            False,
+            "adjacent histogram peaks are too close to distinguish",
+        )
+
+    peak_counts = tuple(int(counts[index]) for index in selected)
+    if any(count == 0 for count in peak_counts):
+        return HistogramLtp(
+            None,
+            None,
+            peak_counts,
+            observed_valley_counts,
+            (False, False, False),
+            False,
+            "a selected histogram peak has no raw-bin samples",
+        )
+
+    valley_counts = tuple(
+        int(np.min(counts[left + 1 : right]))
+        for left, right in zip(selected[:-1], selected[1:])
+    )
+    eye_values = []
+    censored = []
+    for index, valley_count in enumerate(valley_counts):
+        peak_count = min(peak_counts[index], peak_counts[index + 1])
+        value = (
+            max_ltp_db
+            if valley_count == 0
+            else 10.0 * np.log10(peak_count / valley_count)
+        )
+        eye_values.append(min(float(value), max_ltp_db))
+        censored.append(valley_count == 0 or value >= max_ltp_db)
+
+    per_eye = (eye_values[0], eye_values[1], eye_values[2])
+    return HistogramLtp(
+        per_eye,
+        min(per_eye),
+        peak_counts,
+        valley_counts,
+        tuple(bool(value) for value in censored),
+        True,
+    )
 
 
 def oversampled_pulse(impulse, samples_per_ui: int) -> np.ndarray:

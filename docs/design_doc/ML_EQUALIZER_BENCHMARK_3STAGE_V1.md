@@ -279,9 +279,94 @@ recommendations. Report simulation wall-clock separately from modeled link
 measurements. Do not claim that simulator runtime equals hardware training
 latency.
 
-Phase 1B may add LTP, PRBS BERT-style validation, controlled echoes, and the
-declared symbol-rate aggressor model as separate benchmark extensions.
-Document each extension and its measurement budget before generating its
-training data. Full multiport crosstalk, timing recovery, jitter, nonlinear
-transmit/receive behavior, ADC effects, and hardware claims remain out of
+## Phase 1B extension profiles
+
+Phase 1B adds secondary measurements and controlled stress models without
+changing Phase 1A candidate ranking or its 27-to-54 evaluation budget. Keep
+the base, echo-only, and aggressor-only profiles separate; do not train on
+combined impairment cases until each individual profile has been validated.
+These profiles are simulator experiments, not CMIS compliance tests.
+
+### Histogram LTP
+
+Measure the post-FFE symbol-rate samples from the same 50,000-symbol
+measurement stream used for minimum-eye SNR; this adds no samples to the
+candidate budget. Use 512 fixed-width bins over `[-32, 32]` PAM4-level units
+and a five-bin moving-average histogram only to locate peaks. A peak must
+have prominence of at least the larger of 1% of the tallest smoothed bin or
+0.5 count; require four distinct peaks separated by at least four bins.
+Select the four strongest peaks in voltage order; if another local peak is
+at least half the weakest selected peak, mark the peak assignment ambiguous
+and the LTP invalid.
+Non-finite or out-of-range samples also make LTP invalid; do not clip them.
+
+For each adjacent peak pair, let `P` be the smaller raw count at the two peak
+bins and `V` the minimum raw histogram count strictly between those bins:
+
+```text
+LTP_eye_dB = 10 * log10(P / V)
+```
+
+Cap values at 60 dB. A zero valley is a censored 60 dB result, not an
+unbounded reward; also flag any nonzero result that reaches the cap. Report
+all four peak counts, all three valley counts, per-eye LTP, minimum-eye LTP,
+censor flags, and invalid status/reason. This
+is a fixed-procedure simulator-specific peak/valley ratio, not an assertion
+that the measurement point or calculation is CMIS-compliant. Phase 1B reports
+LTP as a guardrail only; it defines no LTP acceptance threshold and does not
+blend LTP into the SNR ranking.
+
+### PRBS BERT-style verification
+
+Use the existing PRBS31 generator, PAM4 Gray mapping (MSB first within each
+bit pair), training seed `1`, and independent test seed `2`. Training uses
+the configured 50,000 symbols. Verify exactly 1,048,576 checked bits
+(524,288 PAM4 symbols) after the equalizer pipeline settling and an additional
+128-symbol warm-up. Alignment is known from the simulator; do not search or
+resynchronize the checker. Compare pre-FEC decided bits with the known test
+pattern and report checked bits, bit errors, BER, the exact 95% binomial
+confidence interval, and symbol-error run lengths. This remains a
+PRBS BERT-style simulator metric, not CMIS §7.1.5 FEC-corrected BER.
+
+Run PRBS verification only after candidate selection, on the selected
+candidate(s); it is not an acquisition measurement and must not feed back
+into the CTLE ranking. Keep PRBS order, length, training/test seeds, and
+checker alignment the same when comparing candidates. For repeated runs,
+change the scenario/noise seed and PRBS test seed; distinct seeds of one
+maximal-length polynomial are phase shifts, so report them as repeated
+pattern phases rather than statistically independent polynomial sequences.
+
+### Controlled channel impairments
+
+The echo profile modifies the oversampled victim-channel impulse response:
+
+```text
+h_echo[n] = h[n] + rho * h[n - delay_ui * samples_per_ui]
+```
+
+Use `rho` in `{-0.10, +0.10}` and `delay_ui` in `{2, 5}`. The aggressor
+profile uses one independent equiprobable PAM4 symbol stream and the
+symbol-rate coupling FIR `[0.08, 0.04]`:
+
+```text
+i[n] = 0.08 * a[n] + 0.04 * a[n - 1]
+```
+
+The first delayed aggressor symbol is zero. Add this reduced-model
+interference to the victim's symbol-rate samples before the FFE; it is not a
+multiport or frequency-dependent crosstalk model. Use separate, reproducible
+reference, adaptation, measurement, and PRBS-verification aggressor streams.
+Within each scenario, reuse each stream across all candidate CTLE settings.
+
+Base, echo-only, and aggressor-only scenarios each retain the Phase 1A
+per-candidate budget: 4,096 reference symbols, 50,000 adaptation symbols,
+and 50,000 SNR/LTP measurement symbols. LTP reuses the SNR measurement;
+PRBS verification adds 50,000 training symbols and 1,048,576 checked test
+bits only for a selected candidate. Report PRBS verification separately
+from acquisition cost. Do not mix the impairment profiles into the Phase 1A
+81-scenario train/validation/test split without defining new family-level
+partitions first.
+
+Full multiport crosstalk, timing recovery, jitter, nonlinear transmit/receive
+behavior, ADC effects, CMIS FEC telemetry, and hardware claims remain out of
 scope.
