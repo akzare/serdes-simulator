@@ -35,6 +35,27 @@ def eye_heights(means, stds, n_sigma: float = 3.0) -> np.ndarray:
     return (means[1:] - n_sigma * stds[1:]) - (means[:-1] + n_sigma * stds[:-1])
 
 
+def electrical_eye_snr_db(means, stds) -> np.ndarray:
+    """Return the three adjacent-level electrical SNRs in dB."""
+    means = np.asarray(means, dtype=float)
+    stds = np.asarray(stds, dtype=float)
+    if means.shape != (4,) or stds.shape != (4,):
+        raise ValueError("means and stds must each contain four PAM4 levels")
+    if not np.isfinite(means).all() or not np.isfinite(stds).all():
+        raise ValueError("means and stds must be finite")
+    if np.any(stds < 0) or np.any(np.diff(means) <= 0):
+        raise ValueError("stds must be non-negative and means strictly increasing")
+
+    variance = stds[:-1] ** 2 + stds[1:] ** 2
+    snr = np.divide(
+        0.5 * np.diff(means) ** 2,
+        variance,
+        out=np.full(3, np.inf),
+        where=variance > 0,
+    )
+    return 10.0 * np.log10(snr)
+
+
 def oversampled_pulse(impulse, samples_per_ui: int) -> np.ndarray:
     """Oversampled pulse response: the impulse convolved with a unit-height one-UI rectangle."""
     sps = int(samples_per_ui)
