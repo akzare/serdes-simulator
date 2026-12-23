@@ -1,4 +1,4 @@
-"""Leakage-safe Phase 2 labels and conventional-search measurements."""
+"""Leakage-safe versioned CTLE labels and conventional-search measurements."""
 
 from __future__ import annotations
 
@@ -23,9 +23,43 @@ from .ctle_cascade import ThreeStageCtle, three_stage_ctle_catalog
 
 BENCHMARK_ID = "ml-equalizer-3stage-sim-v1"
 DATASET_VERSION = "phase2-v1"
+PHASE5_DATASET_VERSION = "phase5-v1"
 TRAIN_FAMILIES = ((12.0, 0.35), (12.0, 0.65), (16.0, 0.50), (20.0, 0.35), (20.0, 0.65))
 VALIDATION_FAMILIES = ((12.0, 0.50), (20.0, 0.50))
 TEST_FAMILIES = ((16.0, 0.35), (16.0, 0.65))
+PHASE5_TRAIN_FAMILIES = (
+    (10.0, 0.50),
+    (14.0, 0.50),
+    (18.0, 0.50),
+    (22.0, 0.50),
+)
+PHASE5_VALIDATION_FAMILIES = (
+    (11.0, 0.50),
+    (15.0, 0.50),
+    (19.0, 0.50),
+    (21.0, 0.50),
+)
+PHASE4_TEST_LOSS_DB = (10.0, 14.0, 18.0, 22.0)
+PHASE4_TEST_INTERPOLATION_LOSS_DB = (14.0, 18.0)
+PHASE4_TEST_OUT_OF_RANGE_LOSS_DB = (10.0, 22.0)
+PHASE4_TEST_SKIN_FRACTIONS = (0.35, 0.65)
+PHASE4_TEST_FAMILIES = tuple(
+    (loss_db, skin_fraction)
+    for loss_db in PHASE4_TEST_LOSS_DB
+    for skin_fraction in PHASE4_TEST_SKIN_FRACTIONS
+)
+PHASE5_TEST_INTERPOLATION_LOSS_DB = (11.0, 21.0)
+PHASE5_TEST_OUT_OF_RANGE_LOSS_DB = (8.0, 24.0)
+PHASE5_TEST_LOSS_DB = (
+    *PHASE5_TEST_OUT_OF_RANGE_LOSS_DB[:1],
+    *PHASE5_TEST_INTERPOLATION_LOSS_DB,
+    *PHASE5_TEST_OUT_OF_RANGE_LOSS_DB[1:],
+)
+PHASE5_TEST_FAMILIES = tuple(
+    (loss_db, skin_fraction)
+    for loss_db in PHASE5_TEST_LOSS_DB
+    for skin_fraction in (0.35, 0.65)
+)
 NOISE_SIGMAS = (0.05, 0.10, 0.15)
 ROOT_SEEDS = (1, 2, 3)
 
@@ -127,6 +161,25 @@ def phase3_test_scenarios() -> tuple[Phase2Scenario, ...]:
     return tuple(_scenarios_for("test", TEST_FAMILIES))
 
 
+def phase4_test_scenarios() -> tuple[Phase2Scenario, ...]:
+    """Return the frozen Phase 4 generalization scenarios."""
+    return tuple(_scenarios_for("test", PHASE4_TEST_FAMILIES))
+
+
+def phase5_scenarios() -> tuple[Phase2Scenario, ...]:
+    """Return Phase 2 development scenarios plus new Phase 5 train/validation families."""
+    return (
+        *phase2_scenarios(),
+        *_scenarios_for("train", PHASE5_TRAIN_FAMILIES),
+        *_scenarios_for("validation", PHASE5_VALIDATION_FAMILIES),
+    )
+
+
+def phase5_test_scenarios() -> tuple[Phase2Scenario, ...]:
+    """Return the fresh, frozen held-out scenarios for the Phase 5 model."""
+    return tuple(_scenarios_for("test", PHASE5_TEST_FAMILIES))
+
+
 def _scenarios_for(
     split: str,
     families: tuple[tuple[float, float], ...],
@@ -149,23 +202,44 @@ def generate_phase2_dataset(
     evaluator: CtleCandidateEvaluator | None = None,
     scenarios: Iterable[Phase2Scenario] | None = None,
     progress: Callable[[int, int, Phase2Scenario], None] | None = None,
+    dataset_version: str = DATASET_VERSION,
 ) -> Phase2DatasetSummary:
-    """Generate exhaustive train/validation labels and cached coarse-search baselines."""
+    """Generate exhaustive versioned train/validation labels and baselines."""
     target_dir = Path(output_dir)
     if target_dir.exists():
         raise FileExistsError(f"output directory already exists: {target_dir}")
 
     evaluator = evaluator or CtleCandidateEvaluator()
-    assignments = tuple(phase2_scenarios() if scenarios is None else scenarios)
+    if dataset_version not in (DATASET_VERSION, PHASE5_DATASET_VERSION):
+        raise ValueError(f"unsupported dataset version: {dataset_version}")
+    frozen_assignments = frozenset(
+        phase2_scenarios()
+        if dataset_version == DATASET_VERSION
+        else phase5_scenarios()
+    )
+    assignments = tuple(
+        (
+            phase2_scenarios()
+            if dataset_version == DATASET_VERSION
+            else phase5_scenarios()
+        )
+        if scenarios is None
+        else scenarios
+    )
     if not assignments:
         raise ValueError("at least one train or validation scenario is required")
     if any(item.split not in ("train", "validation") for item in assignments):
-        raise ValueError("Phase 2 may generate train/validation rows only; test is held out")
-    frozen_assignments = frozenset(phase2_scenarios())
+        raise ValueError("only train/validation rows may be generated; test is held out")
     if any(item not in frozen_assignments for item in assignments):
-        raise ValueError("Phase 2 scenarios must belong to the frozen train/validation split")
+        raise ValueError(
+            f"{dataset_version} scenarios must belong to its frozen train/validation split"
+        )
     if len({item.scenario_id for item in assignments}) != len(assignments):
         raise ValueError("scenario IDs must be unique")
+    if dataset_version == PHASE5_DATASET_VERSION and {
+        item.scenario_id for item in assignments
+    } & {item.scenario_id for item in phase4_test_scenarios()}:
+        raise ValueError("Phase 5 development scenarios must exclude the Phase 4 holdout")
 
     catalog = three_stage_ctle_catalog()
     if len(catalog) != 125:
@@ -263,7 +337,13 @@ def generate_phase2_dataset(
             }
         )
 
-    manifest = _manifest(assignments, scenario_manifest, evaluator, catalog)
+    manifest = _manifest(
+        assignments,
+        scenario_manifest,
+        evaluator,
+        catalog,
+        dataset_version,
+    )
     _write_dataset(target_dir, candidate_rows, baseline_rows, manifest)
     return Phase2DatasetSummary(
         target_dir,
@@ -357,19 +437,49 @@ def _manifest(
     scenario_manifest: list[dict[str, object]],
     evaluator: CtleCandidateEvaluator,
     catalog: tuple[ThreeStageCtle, ...],
+    dataset_version: str,
 ) -> dict[str, object]:
-    return {
-        "dataset_version": DATASET_VERSION,
-        "benchmark_id": BENCHMARK_ID,
-        "simulator_version": __version__,
-        "python_version": platform.python_version(),
-        "numpy_version": np.__version__,
-        "split_policy": {
+    if dataset_version == DATASET_VERSION:
+        split_policy = {
             "train_families": [list(family) for family in TRAIN_FAMILIES],
             "validation_families": [list(family) for family in VALIDATION_FAMILIES],
             "test_families": [list(family) for family in TEST_FAMILIES],
             "test_rows_generated": False,
-        },
+        }
+    else:
+        split_policy = {
+            "train_families": [
+                list(family)
+                for family in sorted(
+                    {
+                        (item.scenario.loss_db, item.scenario.skin_fraction)
+                        for item in assignments
+                        if item.split == "train"
+                    }
+                )
+            ],
+            "validation_families": [
+                list(family)
+                for family in sorted(
+                    {
+                        (item.scenario.loss_db, item.scenario.skin_fraction)
+                        for item in assignments
+                        if item.split == "validation"
+                    }
+                )
+            ],
+            "test_set_version": "phase5-v1",
+            "test_families": [list(family) for family in PHASE5_TEST_FAMILIES],
+            "test_rows_generated": False,
+            "phase4_holdout_reused": False,
+        }
+    return {
+        "dataset_version": dataset_version,
+        "benchmark_id": BENCHMARK_ID,
+        "simulator_version": __version__,
+        "python_version": platform.python_version(),
+        "numpy_version": np.__version__,
+        "split_policy": split_policy,
         "scenario_count": len(assignments),
         "candidate_rows": len(assignments) * len(catalog),
         "candidate_count": len(catalog),
@@ -414,17 +524,32 @@ def _write_dataset(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--dataset-version",
+        choices=(DATASET_VERSION, PHASE5_DATASET_VERSION),
+        default=DATASET_VERSION,
+        help="frozen train/validation scenario set to generate",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
-        default=Path("data/ml_equalizer/phase2-v1"),
+        default=None,
         help="new output directory (must not already exist)",
     )
     args = parser.parse_args(argv)
+    output_dir = args.output or Path(
+        "data/ml_equalizer/phase2-v1"
+        if args.dataset_version == DATASET_VERSION
+        else "data/ml_equalizer/phase5-data-v1"
+    )
 
     def report_progress(index: int, total: int, assignment: Phase2Scenario) -> None:
         print(f"[{index}/{total}] {assignment.split}: {assignment.scenario_id}", flush=True)
 
-    summary = generate_phase2_dataset(args.output, progress=report_progress)
+    summary = generate_phase2_dataset(
+        output_dir,
+        progress=report_progress,
+        dataset_version=args.dataset_version,
+    )
     print(
         f"Wrote {summary.candidate_label_count} candidate rows for "
         f"{summary.train_scenarios} train and {summary.validation_scenarios} validation "
