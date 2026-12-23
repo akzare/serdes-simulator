@@ -206,3 +206,44 @@ python -m serdes_sim.ctle_test_eval `
 
 This adds selected-candidate verification runtime and is reported separately
 from acquisition cost. The output directory must not already exist.
+
+## Phase 4: Generalization evaluation
+
+Phase 4 evaluates the unchanged, frozen Phase 3 model and policy on a new
+versioned scenario set. The Phase 4 families use loss levels of 10, 14, 18,
+and 22 dB with skin fractions 0.35 and 0.65. The 14 and 18 dB levels
+interpolate within the Phase 2 train/validation loss range; 10 and 22 dB are
+outside that range. These loss/skin pairs do not occur in the Phase 2
+train/validation families. Each family is evaluated at three noise levels and
+three seeds, for 72 scenarios and up to 9,000 exhaustive candidate outcomes.
+
+The Phase 4 set is frozen in code and has its own `phase4-v1` identifier.
+It does not change the Phase 3 test set or the existing
+`phase3-test-v1` outputs. It is an offline evaluation only: do not use these
+results to select or tune the Phase 3 model or policy. The report records the
+test-set version, families, recommendation diversity, regrets, fallback
+rate, candidate evaluation cost, and optional BER results.
+
+Run this only after confirming the Phase 3 model and policy are frozen. The
+output directory must not already exist:
+
+```powershell
+Test-Path .\data\ml_equalizer\phase4-test-v1
+python -m serdes_sim.ctle_test_eval `
+  --phase2 data\ml_equalizer\phase2-v1 `
+  --phase3 data\ml_equalizer\phase3-v1 `
+  --test-set phase4-v1 `
+  --output data\ml_equalizer\phase4-test-v1 `
+  --verify-ber
+```
+
+The optional BER checks are included here so the Phase 4 report compares the
+selected ML-policy and coarse-to-fine candidates. The report distinguishes BER
+verification work from acquisition candidate-evaluation cost. Outputs are
+written separately from Phase 3:
+
+- `test_report.json`: test-set fingerprint/description, recommendation
+  diversity, regret, fallback and evaluation-cost aggregates, and BER summary.
+- `test_scenario_metrics.csv`: per-scenario recommendations and metrics.
+- `test_candidate_outcomes.csv`: exhaustive candidate scores and targets.
+- `test_prbs_ber.csv`: per-policy PRBS31 checks (when `--verify-ber` is used).

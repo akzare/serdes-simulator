@@ -8,6 +8,7 @@ import hashlib
 import json
 import platform
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -26,9 +27,17 @@ from .ctle_cascade import ThreeStageCtle, three_stage_ctle_catalog
 from .ctle_dataset import (
     MODEL_FEATURE_COLUMNS,
     Phase2Scenario,
+    PHASE4_TEST_INTERPOLATION_LOSS_DB,
+    PHASE4_TEST_OUT_OF_RANGE_LOSS_DB,
     REFERENCE_PULSE_FEATURES,
     phase3_test_scenarios,
+    phase4_test_scenarios,
 )
+
+TEST_SET_SCENARIO_FACTORIES = {
+    "phase3-v1": phase3_test_scenarios,
+    "phase4-v1": phase4_test_scenarios,
+}
 
 TEST_METRIC_FIELDS = (
     "meta_scenario_id",
@@ -95,6 +104,7 @@ class Phase3TestSummary:
     scenario_count: int
     selected_model: str
     ber_runs: int
+    test_set: str
 
 
 def evaluate_frozen_phase3_policy(
@@ -105,6 +115,7 @@ def evaluate_frozen_phase3_policy(
     scenarios: Iterable[Phase2Scenario] | None = None,
     verify_ber: bool = False,
     progress: Callable[[int, int, Phase2Scenario], None] | None = None,
+    test_set: str = "phase3-v1",
 ) -> Phase3TestSummary:
     """Run final exhaustive ranking metrics after loading a frozen policy/model."""
     phase2_path = Path(phase2_dir)
@@ -146,10 +157,13 @@ def evaluate_frozen_phase3_policy(
     if not np.isfinite(lower).all() or not np.isfinite(upper).all() or np.any(lower > upper):
         raise ValueError("frozen training feature envelope is invalid")
 
-    assignments = tuple(
-        phase3_test_scenarios() if scenarios is None else scenarios
-    )
-    frozen_test_scenarios = frozenset(phase3_test_scenarios())
+    scenario_factory = TEST_SET_SCENARIO_FACTORIES.get(test_set)
+    if scenario_factory is None:
+        supported = ", ".join(sorted(TEST_SET_SCENARIO_FACTORIES))
+        raise ValueError(f"test_set must be one of: {supported}")
+    frozen_scenarios = scenario_factory()
+    assignments = tuple(frozen_scenarios if scenarios is None else scenarios)
+    frozen_test_scenarios = frozenset(frozen_scenarios)
     if (
         not assignments
         or any(item.split != "test" or item not in frozen_test_scenarios for item in assignments)
@@ -390,7 +404,41 @@ def evaluate_frozen_phase3_policy(
         if row["top5_shortlist_regret_db"] is not None
     ]
     report = {
-        "phase": "phase3-final-test-v1",
+        "phase": (
+            "phase3-final-test-v1"
+            if test_set == "phase3-v1"
+            else "phase4-generalization-test-v1"
+        ),
+        "test_set": test_set,
+        "test_set_scenario_count": len(frozen_scenarios),
+        "test_set_scenario_sha256": _scenario_set_sha256(frozen_scenarios),
+        "test_set_families": [
+            list(family)
+            for family in sorted(
+                {
+                    (item.scenario.loss_db, item.scenario.skin_fraction)
+                    for item in assignments
+                }
+            )
+        ],
+        "test_set_loss_levels_db": sorted(
+            {item.scenario.loss_db for item in assignments}
+        ),
+        "test_set_skin_fractions": sorted(
+            {item.scenario.skin_fraction for item in assignments}
+        ),
+        "test_set_loss_regimes": (
+            {
+                "interpolation_loss_levels_db": list(
+                    PHASE4_TEST_INTERPOLATION_LOSS_DB
+                ),
+                "out_of_training_range_loss_levels_db": list(
+                    PHASE4_TEST_OUT_OF_RANGE_LOSS_DB
+                ),
+            }
+            if test_set == "phase4-v1"
+            else None
+        ),
         "selected_model": selected_model,
         "selected_model_sha256": selection["selected_model_sha256"],
         "model_selection_sha256": _sha256(selection_path),
@@ -416,6 +464,20 @@ def evaluate_frozen_phase3_policy(
                 float(np.sqrt(np.mean(all_squared_errors)))
                 if all_squared_errors
                 else None
+            ),
+        },
+        "recommendation_diversity": {
+            "model_top1": _recommendation_diversity(
+                scenario_metrics,
+                "model_top1_candidate_id",
+            ),
+            "policy": _recommendation_diversity(
+                scenario_metrics,
+                "policy_candidate_id",
+            ),
+            "coarse_to_fine": _recommendation_diversity(
+                scenario_metrics,
+                "coarse_to_fine_candidate_id",
             ),
         },
         "acquisition": {
@@ -451,6 +513,22 @@ def evaluate_frozen_phase3_policy(
             "prbs_unique_simulations": len(bert_cache),
             "prbs_action_result_rows": len(ber_rows),
         },
+        "ber_summary": {
+            "included": verify_ber,
+            "run_rows": len(ber_rows),
+            "unique_simulations": len(bert_cache),
+            "zero_error_runs": sum(int(row["bit_errors"]) == 0 for row in ber_rows),
+            "maximum_observed_ber": (
+                max(float(row["ber"]) for row in ber_rows)
+                if ber_rows
+                else None
+            ),
+            "maximum_reported_ci_high": (
+                max(float(row["ci_high"]) for row in ber_rows)
+                if ber_rows
+                else None
+            ),
+        },
         "test_family_policy": (
             "Outcomes are final offline evaluation only; no test metric feeds "
             "training, model selection, fallback criteria, or recommendations."
@@ -482,6 +560,7 @@ def evaluate_frozen_phase3_policy(
         len(assignments),
         selected_model,
         len(bert_cache),
+        test_set,
     )
 
 
@@ -597,6 +676,38 @@ def _mean(values: list[float]) -> float | None:
     return float(np.mean(values)) if values else None
 
 
+def _recommendation_diversity(
+    rows: list[dict[str, object]],
+    field: str,
+) -> dict[str, object]:
+    counts = Counter(str(row[field]) for row in rows)
+    return {
+        "unique_candidate_count": len(counts),
+        "candidate_counts": dict(sorted(counts.items())),
+    }
+
+
+def _scenario_set_sha256(assignments: tuple[Phase2Scenario, ...]) -> str:
+    scenarios = [
+        {
+            "scenario_id": item.scenario_id,
+            "split": item.split,
+            "loss_db": item.scenario.loss_db,
+            "skin_fraction": item.scenario.skin_fraction,
+            "noise_sigma": item.scenario.noise_sigma,
+            "seed": item.scenario.seed,
+        }
+        for item in assignments
+    ]
+    payload = json.dumps(
+        scenarios,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -639,8 +750,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("data/ml_equalizer/phase3-test-v1"),
+        default=None,
         help="new output directory for held-out test metrics",
+    )
+    parser.add_argument(
+        "--test-set",
+        choices=tuple(sorted(TEST_SET_SCENARIO_FACTORIES)),
+        default="phase3-v1",
+        help="frozen test-set version to evaluate",
     )
     parser.add_argument(
         "--verify-ber",
@@ -648,6 +765,11 @@ def main(argv: list[str] | None = None) -> int:
         help="also run selected-candidate PRBS31 BERT-style verification",
     )
     args = parser.parse_args(argv)
+    output_dir = args.output or Path(
+        "data/ml_equalizer/phase3-test-v1"
+        if args.test_set == "phase3-v1"
+        else "data/ml_equalizer/phase4-test-v1"
+    )
 
     def report_progress(index: int, total: int, assignment: Phase2Scenario) -> None:
         print(f"[{index}/{total}] test: {assignment.scenario_id}", flush=True)
@@ -655,13 +777,15 @@ def main(argv: list[str] | None = None) -> int:
     summary = evaluate_frozen_phase3_policy(
         args.phase2,
         args.phase3,
-        args.output,
+        output_dir,
         verify_ber=args.verify_ber,
         progress=report_progress,
+        test_set=args.test_set,
     )
     print(
         f"Evaluated frozen {summary.selected_model} on "
-        f"{summary.scenario_count} test scenarios. Results: {summary.output_dir}"
+        f"{summary.scenario_count} {summary.test_set} scenarios. "
+        f"Results: {summary.output_dir}"
     )
     if summary.ber_runs:
         print(f"Completed {summary.ber_runs} selected-candidate PRBS verification runs.")

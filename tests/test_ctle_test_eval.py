@@ -8,7 +8,11 @@ import pytest
 from sklearn.dummy import DummyRegressor
 
 from serdes_sim.ctle_benchmark import CtleBenchmarkConfig, CtleCandidateEvaluator
-from serdes_sim.ctle_dataset import MODEL_FEATURE_COLUMNS, phase3_test_scenarios
+from serdes_sim.ctle_dataset import (
+    MODEL_FEATURE_COLUMNS,
+    phase3_test_scenarios,
+    phase4_test_scenarios,
+)
 from serdes_sim.ctle_test_eval import evaluate_frozen_phase3_policy
 
 
@@ -130,3 +134,53 @@ def test_frozen_test_evaluator_rejects_modified_model_and_existing_output(tmp_pa
     existing.mkdir()
     with pytest.raises(FileExistsError, match="output directory already exists"):
         evaluate_frozen_phase3_policy(phase2, phase3, existing)
+
+
+def test_phase4_generalization_evaluation_reports_diversity_and_test_design(tmp_path):
+    phase2, phase3, config = _write_frozen_phase3_fixture(tmp_path)
+    output = tmp_path / "phase4-results"
+    summary = evaluate_frozen_phase3_policy(
+        phase2,
+        phase3,
+        output,
+        evaluator=CtleCandidateEvaluator(config),
+        scenarios=phase4_test_scenarios()[:1],
+        test_set="phase4-v1",
+    )
+
+    report = json.loads((output / "test_report.json").read_text(encoding="utf-8"))
+
+    assert summary.test_set == "phase4-v1"
+    assert report["phase"] == "phase4-generalization-test-v1"
+    assert report["test_set"] == "phase4-v1"
+    assert report["test_set_scenario_count"] == 72
+    assert len(report["test_set_scenario_sha256"]) == 64
+    assert report["test_set_loss_regimes"] == {
+        "interpolation_loss_levels_db": [14.0, 18.0],
+        "out_of_training_range_loss_levels_db": [10.0, 22.0],
+    }
+    assert report["recommendation_diversity"]["policy"]["unique_candidate_count"] == 1
+    assert report["ber_summary"] == {
+        "included": False,
+        "run_rows": 0,
+        "unique_simulations": 0,
+        "zero_error_runs": 0,
+        "maximum_observed_ber": None,
+        "maximum_reported_ci_high": None,
+    }
+
+
+def test_evaluator_rejects_phase4_scenarios_under_phase3_test_set(tmp_path):
+    phase2, phase3, config = _write_frozen_phase3_fixture(tmp_path)
+    output = tmp_path / "not-written"
+
+    with pytest.raises(ValueError, match="frozen test scenarios only"):
+        evaluate_frozen_phase3_policy(
+            phase2,
+            phase3,
+            output,
+            evaluator=CtleCandidateEvaluator(config),
+            scenarios=phase4_test_scenarios()[:1],
+        )
+
+    assert not output.exists()

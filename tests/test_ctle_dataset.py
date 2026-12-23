@@ -11,6 +11,7 @@ from serdes_sim.ctle_dataset import (
     generate_phase2_dataset,
     phase2_scenarios,
     phase3_test_scenarios,
+    phase4_test_scenarios,
 )
 
 
@@ -46,6 +47,35 @@ def test_phase3_test_scenarios_are_frozen_and_separate():
     assert not {item.scenario_id for item in development} & {
         item.scenario_id for item in held_out
     }
+
+
+def test_phase4_generalization_scenarios_are_frozen_and_cover_loss_regimes():
+    development = phase2_scenarios()
+    held_out = phase4_test_scenarios()
+    development_families = {
+        (item.scenario.loss_db, item.scenario.skin_fraction)
+        for item in development
+    }
+    held_out_families = {
+        (item.scenario.loss_db, item.scenario.skin_fraction)
+        for item in held_out
+    }
+
+    assert len(held_out) == 72
+    assert all(item.split == "test" for item in held_out)
+    assert not {item.scenario_id for item in development} & {
+        item.scenario_id for item in held_out
+    }
+    assert not development_families & held_out_families
+    assert {loss_db for loss_db, _ in held_out_families} == {
+        10.0,
+        14.0,
+        18.0,
+        22.0,
+    }
+    assert {skin for _, skin in held_out_families} == {0.35, 0.65}
+    assert all(item.scenario.loss_db >= 0 for item in held_out)
+    assert all(item.scenario.seed in (1, 2, 3) for item in held_out)
 
 
 def test_dataset_writes_exhaustive_labels_baselines_and_reproducibility_manifest(tmp_path):

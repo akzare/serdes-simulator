@@ -26,6 +26,15 @@ DATASET_VERSION = "phase2-v1"
 TRAIN_FAMILIES = ((12.0, 0.35), (12.0, 0.65), (16.0, 0.50), (20.0, 0.35), (20.0, 0.65))
 VALIDATION_FAMILIES = ((12.0, 0.50), (20.0, 0.50))
 TEST_FAMILIES = ((16.0, 0.35), (16.0, 0.65))
+PHASE4_TEST_LOSS_DB = (10.0, 14.0, 18.0, 22.0)
+PHASE4_TEST_INTERPOLATION_LOSS_DB = (14.0, 18.0)
+PHASE4_TEST_OUT_OF_RANGE_LOSS_DB = (10.0, 22.0)
+PHASE4_TEST_SKIN_FRACTIONS = (0.35, 0.65)
+PHASE4_TEST_FAMILIES = tuple(
+    (loss_db, skin_fraction)
+    for loss_db in PHASE4_TEST_LOSS_DB
+    for skin_fraction in PHASE4_TEST_SKIN_FRACTIONS
+)
 NOISE_SIGMAS = (0.05, 0.10, 0.15)
 ROOT_SEEDS = (1, 2, 3)
 
@@ -125,6 +134,11 @@ def phase2_scenarios() -> tuple[Phase2Scenario, ...]:
 def phase3_test_scenarios() -> tuple[Phase2Scenario, ...]:
     """Return the frozen held-out scenarios for post-policy final evaluation."""
     return tuple(_scenarios_for("test", TEST_FAMILIES))
+
+
+def phase4_test_scenarios() -> tuple[Phase2Scenario, ...]:
+    """Return the frozen Phase 4 generalization scenarios."""
+    return tuple(_scenarios_for("test", PHASE4_TEST_FAMILIES))
 
 
 def _scenarios_for(
