@@ -11,7 +11,7 @@ FEATURE_COLUMNS = ("feature_context", "feature_ctle_u")
 CATALOG_SIZE = 125
 
 
-def _write_phase2_fixture(dataset_dir, include_test=False):
+def _write_phase2_fixture(dataset_dir, include_test=False, dataset_version="phase2-v1"):
     dataset_dir.mkdir()
     scenario_specs = (
         ("train-a", "train", 0.0, 12.0, 0.35),
@@ -22,7 +22,7 @@ def _write_phase2_fixture(dataset_dir, include_test=False):
     if include_test:
         scenario_specs += (("test-a", "test", 0.4, 16.0, 0.35),)
     manifest = {
-        "dataset_version": "phase2-test",
+        "dataset_version": dataset_version,
         "benchmark_id": "benchmark-test",
         "candidate_count": CATALOG_SIZE,
         "model_feature_columns": list(FEATURE_COLUMNS),
@@ -150,3 +150,29 @@ def test_phase3_rejects_test_rows_and_existing_output(tmp_path):
     existing.mkdir()
     with pytest.raises(FileExistsError, match="output directory already exists"):
         train_phase3_rankers(dataset, existing)
+
+
+def test_phase5_trains_only_from_phase5_dataset_version(tmp_path):
+    dataset = tmp_path / "phase5-data"
+    _write_phase2_fixture(dataset, dataset_version="phase5-v1")
+    output = tmp_path / "phase5-model"
+
+    summary = train_phase3_rankers(
+        dataset,
+        output,
+        model_version="phase5-v1",
+    )
+
+    selection = json.loads((output / "model_selection.json").read_text(encoding="utf-8"))
+    comparison = json.loads((output / "model_comparison.json").read_text(encoding="utf-8"))
+    assert summary.selected_model in MODEL_IDS
+    assert selection["phase"] == "phase5-v1"
+    assert selection["dataset_version"] == "phase5-v1"
+    assert comparison["phase"] == "phase5-v1"
+
+    with pytest.raises(ValueError, match="requires dataset version phase2-v1"):
+        train_phase3_rankers(
+            dataset,
+            tmp_path / "wrong-version-model",
+            model_version="phase3-v1",
+        )

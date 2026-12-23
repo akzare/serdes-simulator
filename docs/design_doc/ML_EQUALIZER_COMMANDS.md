@@ -247,3 +247,58 @@ written separately from Phase 3:
 - `test_scenario_metrics.csv`: per-scenario recommendations and metrics.
 - `test_candidate_outcomes.csv`: exhaustive candidate scores and targets.
 - `test_prbs_ber.csv`: per-policy PRBS31 checks (when `--verify-ber` is used).
+
+## Phase 5: Expanded training and fresh holdout
+
+Phase 5 creates a new `phase5-v1` training dataset and model without using
+Phase 4 test outcomes. The dataset regenerates the existing Phase 2
+train/validation scenarios, adds training families at 10, 14, 18, and 22 dB
+with skin fraction 0.50, and adds validation families at 11, 15, 19, and 21
+dB with skin fraction 0.50. This produces 81 training scenarios, 54
+validation scenarios, and 16,875 labeled candidate rows. Phase 4 test
+families are excluded from Phase 5 development.
+
+The new frozen `phase5-v1` holdout has 72 scenarios at 8, 11, 21, and 24 dB,
+with skin fractions 0.35 and 0.65. The 11 and 21 dB families interpolate
+within the Phase 5 training loss range; 8 and 24 dB are out of range. These
+families are distinct from Phase 2 development, Phase 4 holdout, and Phase 5
+development. No Phase 5 test labels are generated during training.
+
+Generate a fresh Phase 5 dataset. The output path must not already exist:
+
+```powershell
+Test-Path .\data\ml_equalizer\phase5-data-v1
+python -m serdes_sim.ctle_dataset `
+  --dataset-version phase5-v1 `
+  --output data\ml_equalizer\phase5-data-v1
+```
+
+Train and freeze the Phase 5 model using its training and validation split.
+This does not read Phase 4 results:
+
+```powershell
+Test-Path .\data\ml_equalizer\phase5-v1
+python -m serdes_sim.ctle_ranker `
+  --model-version phase5-v1 `
+  --dataset data\ml_equalizer\phase5-data-v1 `
+  --output data\ml_equalizer\phase5-v1
+```
+
+Only after reviewing and freezing `model_selection.json`, evaluate the Phase
+5 model on its fresh holdout. This performs exhaustive candidate measurement
+and, with `--verify-ber`, PRBS31 checks. The new output path must not already
+exist:
+
+```powershell
+Test-Path .\data\ml_equalizer\phase5-test-v1
+python -m serdes_sim.ctle_test_eval `
+  --phase2 data\ml_equalizer\phase5-data-v1 `
+  --phase3 data\ml_equalizer\phase5-v1 `
+  --test-set phase5-v1 `
+  --output data\ml_equalizer\phase5-test-v1 `
+  --verify-ber
+```
+
+Keep the Phase 4 and Phase 5 holdouts separate from training. The evaluator
+checks the model, dataset, and holdout versions match, and refuses to run the
+Phase 5 holdout with a Phase 3 model.

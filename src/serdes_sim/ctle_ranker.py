@@ -1,4 +1,4 @@
-"""Train and validate Phase 3 candidate-conditioned CTLE rankers."""
+"""Train and validate candidate-conditioned CTLE rankers."""
 
 from __future__ import annotations
 
@@ -24,6 +24,10 @@ from sklearn.preprocessing import StandardScaler
 MODEL_SEED = 20261221
 TOP_K = 5
 SUPPORT_TOLERANCE = 1e-9
+MODEL_DATASET_VERSIONS = {
+    "phase3-v1": "phase2-v1",
+    "phase5-v1": "phase5-v1",
+}
 MODEL_IDS = ("linear_ridge", "extra_trees", "mlp_16x16")
 MODEL_SPECS = {
     "linear_ridge": {
@@ -84,6 +88,7 @@ class _Dataset:
 def train_phase3_rankers(
     dataset_dir: str | Path,
     output_dir: str | Path,
+    model_version: str = "phase3-v1",
 ) -> Phase3Summary:
     """Fit three rankers on train scenarios and freeze a validation-selected policy."""
     dataset_path = Path(dataset_dir)
@@ -92,6 +97,13 @@ def train_phase3_rankers(
         raise FileExistsError(f"output directory already exists: {target_dir}")
 
     dataset = _load_dataset(dataset_path)
+    expected_dataset_version = MODEL_DATASET_VERSIONS.get(model_version)
+    if expected_dataset_version is None:
+        raise ValueError(f"unsupported model version: {model_version}")
+    if dataset.manifest.get("dataset_version") != expected_dataset_version:
+        raise ValueError(
+            f"{model_version} requires dataset version {expected_dataset_version}"
+        )
     train_rows = [row for row in dataset.labels if row["meta_split"] == "train"]
     validation_rows = [
         row for row in dataset.labels if row["meta_split"] == "validation"
@@ -161,7 +173,8 @@ def train_phase3_rankers(
     frozen_model.fit(x_development, y_development)
     final_fit_seconds = time.perf_counter() - final_fit_started
     selection = {
-        "phase": "phase3-v1",
+        "phase": model_version,
+        "dataset_version": expected_dataset_version,
         "selected_model": selected_model_id,
         "model_selection_rule": (
             "Lowest mean validation top-5 policy regret; ties broken by validation "
@@ -193,7 +206,7 @@ def train_phase3_rankers(
         ),
     }
     report = {
-        "phase": "phase3-v1",
+        "phase": model_version,
         "dataset_version": dataset.manifest.get("dataset_version"),
         "benchmark_id": dataset.manifest.get("benchmark_id"),
         "python_version": platform.python_version(),
@@ -648,17 +661,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dataset",
         type=Path,
-        default=Path("data/ml_equalizer/phase2-v1"),
-        help="Phase 2 train/validation dataset directory",
+        default=None,
+        help="train/validation dataset directory",
     )
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("data/ml_equalizer/phase3-v1"),
+        default=None,
         help="new output directory for trained rankers and validation report",
     )
+    parser.add_argument(
+        "--model-version",
+        choices=tuple(MODEL_DATASET_VERSIONS),
+        default="phase3-v1",
+        help="model version, which must match the dataset version",
+    )
     args = parser.parse_args(argv)
-    summary = train_phase3_rankers(args.dataset, args.output)
+    dataset_dir = args.dataset or Path(
+        "data/ml_equalizer/phase2-v1"
+        if args.model_version == "phase3-v1"
+        else "data/ml_equalizer/phase5-data-v1"
+    )
+    output_dir = args.output or Path(
+        "data/ml_equalizer/phase3-v1"
+        if args.model_version == "phase3-v1"
+        else "data/ml_equalizer/phase5-v1"
+    )
+    summary = train_phase3_rankers(
+        dataset_dir,
+        output_dir,
+        model_version=args.model_version,
+    )
     print(
         f"Trained 3 rankers on {summary.training_scenarios} train scenarios; "
         f"selected {summary.selected_model} using {summary.validation_scenarios} "

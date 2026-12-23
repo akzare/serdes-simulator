@@ -1,4 +1,4 @@
-"""Evaluate a frozen Phase 3 CTLE policy on held-out scenarios."""
+"""Evaluate a frozen CTLE policy on held-out scenarios."""
 
 from __future__ import annotations
 
@@ -29,14 +29,26 @@ from .ctle_dataset import (
     Phase2Scenario,
     PHASE4_TEST_INTERPOLATION_LOSS_DB,
     PHASE4_TEST_OUT_OF_RANGE_LOSS_DB,
+    PHASE5_TEST_INTERPOLATION_LOSS_DB,
+    PHASE5_TEST_OUT_OF_RANGE_LOSS_DB,
     REFERENCE_PULSE_FEATURES,
     phase3_test_scenarios,
     phase4_test_scenarios,
+    phase5_test_scenarios,
 )
 
 TEST_SET_SCENARIO_FACTORIES = {
     "phase3-v1": phase3_test_scenarios,
     "phase4-v1": phase4_test_scenarios,
+    "phase5-v1": phase5_test_scenarios,
+}
+MODEL_TEST_SETS = {
+    "phase3-v1": frozenset(("phase3-v1", "phase4-v1")),
+    "phase5-v1": frozenset(("phase5-v1",)),
+}
+MODEL_DATASET_VERSIONS = {
+    "phase3-v1": "phase2-v1",
+    "phase5-v1": "phase5-v1",
 }
 
 TEST_METRIC_FIELDS = (
@@ -117,7 +129,7 @@ def evaluate_frozen_phase3_policy(
     progress: Callable[[int, int, Phase2Scenario], None] | None = None,
     test_set: str = "phase3-v1",
 ) -> Phase3TestSummary:
-    """Run final exhaustive ranking metrics after loading a frozen policy/model."""
+    """Run exhaustive ranking metrics with a frozen policy/model."""
     phase2_path = Path(phase2_dir)
     phase3_path = Path(phase3_dir)
     target_dir = Path(output_dir)
@@ -132,12 +144,18 @@ def evaluate_frozen_phase3_policy(
     with manifest_path.open(encoding="utf-8") as stream:
         phase2_manifest = json.load(stream)
     policy = selection.get("policy")
+    model_version = selection.get("phase")
     if (
-        selection.get("phase") != "phase3-v1"
+        model_version not in MODEL_TEST_SETS
         or not isinstance(policy, dict)
         or policy.get("test_scenarios_used") is not False
     ):
-        raise ValueError("a frozen Phase 3 selection policy is required")
+        raise ValueError("a supported frozen CTLE selection policy is required")
+    if (
+        phase2_manifest.get("dataset_version")
+        != MODEL_DATASET_VERSIONS[model_version]
+    ):
+        raise ValueError("dataset version does not match the frozen model version")
     if _sha256(model_path) != selection.get("selected_model_sha256"):
         raise ValueError("selected model hash does not match the frozen policy")
     feature_columns = selection.get("feature_columns")
@@ -161,6 +179,10 @@ def evaluate_frozen_phase3_policy(
     if scenario_factory is None:
         supported = ", ".join(sorted(TEST_SET_SCENARIO_FACTORIES))
         raise ValueError(f"test_set must be one of: {supported}")
+    if test_set not in MODEL_TEST_SETS[model_version]:
+        raise ValueError(
+            f"{model_version} models cannot be evaluated on the {test_set} holdout"
+        )
     frozen_scenarios = scenario_factory()
     assignments = tuple(frozen_scenarios if scenarios is None else scenarios)
     frozen_test_scenarios = frozenset(frozen_scenarios)
@@ -404,11 +426,11 @@ def evaluate_frozen_phase3_policy(
         if row["top5_shortlist_regret_db"] is not None
     ]
     report = {
-        "phase": (
-            "phase3-final-test-v1"
-            if test_set == "phase3-v1"
-            else "phase4-generalization-test-v1"
-        ),
+        "phase": {
+            "phase3-v1": "phase3-final-test-v1",
+            "phase4-v1": "phase4-generalization-test-v1",
+            "phase5-v1": "phase5-generalization-test-v1",
+        }[test_set],
         "test_set": test_set,
         "test_set_scenario_count": len(frozen_scenarios),
         "test_set_scenario_sha256": _scenario_set_sha256(frozen_scenarios),
@@ -437,8 +459,20 @@ def evaluate_frozen_phase3_policy(
                 ),
             }
             if test_set == "phase4-v1"
-            else None
+            else (
+                {
+                    "interpolation_loss_levels_db": list(
+                        PHASE5_TEST_INTERPOLATION_LOSS_DB
+                    ),
+                    "out_of_training_range_loss_levels_db": list(
+                        PHASE5_TEST_OUT_OF_RANGE_LOSS_DB
+                    ),
+                }
+                if test_set == "phase5-v1"
+                else None
+            )
         ),
+        "model_version": model_version,
         "selected_model": selected_model,
         "selected_model_sha256": selection["selected_model_sha256"],
         "model_selection_sha256": _sha256(selection_path),
@@ -738,14 +772,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--phase2",
         type=Path,
-        default=Path("data/ml_equalizer/phase2-v1"),
-        help="Phase 2 dataset directory (manifest only is read)",
+        default=None,
+        help="training dataset directory (manifest only is read)",
     )
     parser.add_argument(
         "--phase3",
         type=Path,
-        default=Path("data/ml_equalizer/phase3-v1"),
-        help="frozen Phase 3 model and selection policy directory",
+        default=None,
+        help="frozen model and selection policy directory",
     )
     parser.add_argument(
         "--output",
@@ -765,18 +799,30 @@ def main(argv: list[str] | None = None) -> int:
         help="also run selected-candidate PRBS31 BERT-style verification",
     )
     args = parser.parse_args(argv)
+    model_dir = args.phase3 or Path(
+        "data/ml_equalizer/phase5-v1"
+        if args.test_set == "phase5-v1"
+        else "data/ml_equalizer/phase3-v1"
+    )
+    dataset_dir = args.phase2 or Path(
+        "data/ml_equalizer/phase5-data-v1"
+        if args.test_set == "phase5-v1"
+        else "data/ml_equalizer/phase2-v1"
+    )
     output_dir = args.output or Path(
-        "data/ml_equalizer/phase3-test-v1"
-        if args.test_set == "phase3-v1"
-        else "data/ml_equalizer/phase4-test-v1"
+        {
+            "phase3-v1": "data/ml_equalizer/phase3-test-v1",
+            "phase4-v1": "data/ml_equalizer/phase4-test-v1",
+            "phase5-v1": "data/ml_equalizer/phase5-test-v1",
+        }[args.test_set]
     )
 
     def report_progress(index: int, total: int, assignment: Phase2Scenario) -> None:
         print(f"[{index}/{total}] test: {assignment.scenario_id}", flush=True)
 
     summary = evaluate_frozen_phase3_policy(
-        args.phase2,
-        args.phase3,
+        dataset_dir,
+        model_dir,
         output_dir,
         verify_ber=args.verify_ber,
         progress=report_progress,
