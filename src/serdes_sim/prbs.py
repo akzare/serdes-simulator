@@ -31,6 +31,7 @@ _MAX_DEFAULT_ORDER = 15
 def prbs_period(order: int) -> int:
     """Period of a maximal-length PRBS of the given order: 2**order - 1."""
     _check_order(order)
+    # 2**order - 1: every non-zero state of the register appears once per period.
     return (1 << order) - 1
 
 
@@ -49,14 +50,17 @@ def prbs_bits(order: int, n_bits: int | None = None, seed: int = 1) -> np.ndarra
         cyclic shift of the same sequence.
     """
     _check_order(order)
+    # Bit mask of an order-bit register.
     mask = (1 << order) - 1
 
+    # The seed is the starting register content; all-zero would stay zero forever.
     if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
         raise ValueError("seed must be an integer")
     seed = int(seed)
     if not 1 <= seed <= mask:
         raise ValueError(f"seed must satisfy 1 <= seed <= {mask}")
 
+    # Default length: one full period (only for small orders).
     if n_bits is None:
         if order > _MAX_DEFAULT_ORDER:
             raise ValueError(f"n_bits is required for order > {_MAX_DEFAULT_ORDER}")
@@ -65,18 +69,23 @@ def prbs_bits(order: int, n_bits: int | None = None, seed: int = 1) -> np.ndarra
         raise ValueError("n_bits must be a non-negative integer")
     n_bits = int(n_bits)
 
+    # Polynomial exponent t corresponds to register bit t - 1.
     taps = tuple(t - 1 for t in PRBS_TAPS[order])
     state = seed
     out = np.empty(n_bits, dtype=np.uint8)
     for i in range(n_bits):
+        # Feedback bit: XOR of the tapped register bits.
         feedback = 0
         for t in taps:
             feedback ^= (state >> t) & 1
+        # Shift the register left and insert the feedback bit at the bottom.
         state = ((state << 1) | feedback) & mask
+        # The feedback bit is also the output bit.
         out[i] = feedback
     return out
 
 
 def _check_order(order: int) -> None:
+    # Only orders with a known maximal-length polynomial are supported.
     if order not in PRBS_TAPS:
         raise ValueError(f"unsupported PRBS order {order}; choose from {sorted(PRBS_TAPS)}")

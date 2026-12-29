@@ -37,20 +37,24 @@ from .ctle_dataset import (
     phase5_test_scenarios,
 )
 
+# Test-set version -> the function that returns its frozen scenarios.
 TEST_SET_SCENARIO_FACTORIES = {
     "phase3-v1": phase3_test_scenarios,
     "phase4-v1": phase4_test_scenarios,
     "phase5-v1": phase5_test_scenarios,
 }
+# Which test sets each model version may be evaluated on.
 MODEL_TEST_SETS = {
     "phase3-v1": frozenset(("phase3-v1", "phase4-v1")),
     "phase5-v1": frozenset(("phase5-v1",)),
 }
+# Model version -> the dataset version it was trained on.
 MODEL_DATASET_VERSIONS = {
     "phase3-v1": "phase2-v1",
     "phase5-v1": "phase5-v1",
 }
 
+# Columns of test_scenario_metrics.csv (one row per test scenario).
 TEST_METRIC_FIELDS = (
     "meta_scenario_id",
     "meta_loss_db",
@@ -82,6 +86,7 @@ TEST_METRIC_FIELDS = (
     "coarse_to_fine_bert_best_ber",
 )
 
+# Columns of test_candidate_outcomes.csv (one row per scenario and candidate).
 CANDIDATE_OUTCOME_FIELDS = (
     "meta_scenario_id",
     "meta_candidate_id",
@@ -94,6 +99,7 @@ CANDIDATE_OUTCOME_FIELDS = (
     "diagnostic_ltp_minimum_eye_db",
 )
 
+# Columns of test_prbs_ber.csv (one row per scenario and selection method).
 BER_FIELDS = (
     "meta_scenario_id",
     "policy_name",
@@ -115,7 +121,7 @@ class Phase3TestSummary:
     output_dir: Path
     scenario_count: int
     selected_model: str
-    ber_runs: int
+    ber_runs: int  # number of distinct PRBS simulations run
     test_set: str
 
 
@@ -130,12 +136,14 @@ def evaluate_frozen_phase3_policy(
     test_set: str = "phase3-v1",
 ) -> Phase3TestSummary:
     """Run exhaustive ranking metrics with a frozen policy/model."""
+    # Never overwrite saved results.
     phase2_path = Path(phase2_dir)
     phase3_path = Path(phase3_dir)
     target_dir = Path(output_dir)
     if target_dir.exists():
         raise FileExistsError(f"output directory already exists: {target_dir}")
 
+    # Load the frozen policy and the training dataset's manifest.
     selection_path = phase3_path / "model_selection.json"
     model_path = phase3_path / "selected_model.joblib"
     manifest_path = phase2_path / "manifest.json"
@@ -143,6 +151,8 @@ def evaluate_frozen_phase3_policy(
         selection = json.load(stream)
     with manifest_path.open(encoding="utf-8") as stream:
         phase2_manifest = json.load(stream)
+    # Integrity checks: a known model version whose policy never used test data, the
+    # matching dataset, an unchanged model file and the same feature whitelist.
     policy = selection.get("policy")
     model_version = selection.get("phase")
     if (
@@ -166,6 +176,7 @@ def evaluate_frozen_phase3_policy(
     ):
         raise ValueError("frozen feature whitelist does not match Phase 2")
 
+    # Training feature range: inputs outside it trigger the out-of-distribution fallback.
     feature_min = selection.get("training_feature_min")
     feature_max = selection.get("training_feature_max")
     if not isinstance(feature_min, dict) or not isinstance(feature_max, dict):
@@ -175,6 +186,7 @@ def evaluate_frozen_phase3_policy(
     if not np.isfinite(lower).all() or not np.isfinite(upper).all() or np.any(lower > upper):
         raise ValueError("frozen training feature envelope is invalid")
 
+    # The test set must exist and be allowed for this model version.
     scenario_factory = TEST_SET_SCENARIO_FACTORIES.get(test_set)
     if scenario_factory is None:
         supported = ", ".join(sorted(TEST_SET_SCENARIO_FACTORIES))
@@ -183,6 +195,7 @@ def evaluate_frozen_phase3_policy(
         raise ValueError(
             f"{model_version} models cannot be evaluated on the {test_set} holdout"
         )
+    # Scenarios to run: the whole frozen test set, or a subset of it (unique, test split only).
     frozen_scenarios = scenario_factory()
     assignments = tuple(frozen_scenarios if scenarios is None else scenarios)
     frozen_test_scenarios = frozenset(frozen_scenarios)
@@ -193,6 +206,7 @@ def evaluate_frozen_phase3_policy(
     ):
         raise ValueError("final evaluation accepts unique frozen test scenarios only")
 
+    # Rebuild the evaluator with exactly the settings used for the training data.
     config = phase2_manifest.get("evaluator_config")
     if not isinstance(config, dict):
         raise ValueError("Phase 2 manifest is missing evaluator_config")
@@ -207,12 +221,15 @@ def evaluate_frozen_phase3_policy(
     ber_rows: list[dict[str, object]] = []
     all_absolute_errors: list[float] = []
     all_squared_errors: list[float] = []
+    # PRBS results by (scenario, candidate), so a candidate chosen twice is simulated once.
     bert_cache: dict[tuple[str, str], dict[str, object]] = {}
 
     for index, assignment in enumerate(assignments, start=1):
         if progress is not None:
             progress(index, len(assignments), assignment)
+        # Draw the scenario's streams and measure the reference features.
         prepared = evaluator.prepare(assignment.scenario)
+        # One model input row per candidate: the shared reference features + its controls.
         feature_rows = _candidate_features(
             prepared.features.as_array(),
             catalog,
@@ -222,21 +239,26 @@ def evaluate_frozen_phase3_policy(
             [[row[name] for name in feature_columns] for row in feature_rows],
             dtype=float,
         )
+        # Predict every candidate's score and time the inference.
         inference_started = time.perf_counter()
         predictions = np.asarray(model.predict(feature_matrix), dtype=float)
         inference_seconds = time.perf_counter() - inference_started
         if predictions.shape != (len(catalog),) or not np.isfinite(predictions).all():
             raise RuntimeError(f"{assignment.scenario_id}: model predictions are invalid")
+        # Out of distribution if any input lies outside the training range.
         is_ood = bool(
             np.any(feature_matrix < lower - 1e-9)
             or np.any(feature_matrix > upper + 1e-9)
         )
+        # Rank: highest prediction first, ties by candidate ID.
         ranked = sorted(
             zip(catalog, predictions, strict=True),
             key=lambda item: (-float(item[1]), item[0].candidate_id),
         )
         top1 = ranked[0][0]
         top_k = [candidate for candidate, _ in ranked[: int(policy["top_k"])]]
+        # Each candidate is measured at most once per scenario; the policy, the baseline
+        # and the exhaustive oracle all share these measurements.
         evaluation_cache: dict[str, CandidateEvaluation] = {}
 
         def evaluate_cached(candidate: ThreeStageCtle) -> CandidateEvaluation:
@@ -246,25 +268,30 @@ def evaluate_frozen_phase3_policy(
                 evaluation_cache[candidate.candidate_id] = result
             return result
 
+        # ---- The frozen policy ----
         fallback_reason: str | None = None
         policy_candidate_ids: set[str] = set()
         if is_ood:
+            # Inputs outside the training range: do not trust the model; run coarse-to-fine.
             fallback_reason = "outside_training_feature_envelope"
             policy_search = coarse_to_fine_search(evaluate_cached, catalog)
             policy_candidate_ids.update(
                 result.candidate_id for result in policy_search.evaluations
             )
         else:
+            # Measure the model's top-K candidates.
             top_k_results = [evaluate_cached(candidate) for candidate in top_k]
             policy_candidate_ids.update(candidate.candidate_id for candidate in top_k)
             valid_shortlist = [result for result in top_k_results if result.valid]
             if not valid_shortlist:
+                # Every shortlisted measurement is invalid: fall back to coarse-to-fine.
                 fallback_reason = "all_top5_measurements_invalid"
                 policy_search = coarse_to_fine_search(evaluate_cached, catalog)
                 policy_candidate_ids.update(
                     result.candidate_id for result in policy_search.evaluations
                 )
 
+        # The policy's choice: the best valid candidate among those it measured.
         policy_results = [
             evaluation_cache[candidate_id]
             for candidate_id in policy_candidate_ids
@@ -276,20 +303,26 @@ def evaluate_frozen_phase3_policy(
             )
         policy_best = _best_evaluation(policy_results)
 
+        # ---- Conventional baseline (reuses cached measurements) ----
         coarse = coarse_to_fine_search(evaluate_cached, catalog)
         if len(evaluation_cache) > len(catalog):
             raise RuntimeError("candidate evaluation cache exceeded the catalog size")
         policy_candidate_evaluations = len(policy_candidate_ids)
         coarse_evaluations = len(coarse.evaluations)
+        # Candidates measured so far by the policy and the baseline together.
         policy_cached_count = len(evaluation_cache)
 
+        # ---- Exhaustive oracle: measure the rest of the catalog ----
         exhaustive = {
             candidate.candidate_id: evaluate_cached(candidate) for candidate in catalog
         }
         if len(exhaustive) != len(catalog):
             raise RuntimeError("exhaustive catalog evaluation is incomplete")
         catalog_best = _best_evaluation(list(exhaustive.values()))
+        # Extra measurements needed only to know the optimum (not part of any method's cost).
         oracle_only_evaluations = len(catalog) - policy_cached_count
+        # Regrets against the optimum: top-1 (if valid), best of the top-K (if any valid),
+        # and the policy's final choice.
         top1_result = exhaustive[top1.candidate_id]
         top_k_results = [exhaustive[candidate.candidate_id] for candidate in top_k]
         valid_top_k = [result for result in top_k_results if result.valid]
@@ -308,6 +341,7 @@ def evaluate_frozen_phase3_policy(
             0.0,
             catalog_best.minimum_eye_snr_db - policy_best.minimum_eye_snr_db,
         )
+        # Prediction errors over the valid candidates (also pooled over all scenarios).
         errors = [
             float(prediction) - exhaustive[candidate.candidate_id].minimum_eye_snr_db
             for candidate, prediction in ranked
@@ -316,6 +350,7 @@ def evaluate_frozen_phase3_policy(
         all_absolute_errors.extend(abs(error) for error in errors)
         all_squared_errors.extend(error * error for error in errors)
 
+        # Optional PRBS BER check of the policy's and the baseline's choices.
         scenario_ber = None
         if verify_ber:
             scenario_ber = _verify_selected_candidates(
@@ -328,6 +363,7 @@ def evaluate_frozen_phase3_policy(
                 ber_rows,
             )
 
+        # Per-scenario metrics (the JSON report keeps them all; the CSV a subset).
         scenario_metrics.append(
             {
                 "meta_scenario_id": assignment.scenario_id,
@@ -384,6 +420,7 @@ def evaluate_frozen_phase3_policy(
             }
         )
 
+        # One outcome row per candidate: inputs, prediction, measured label and diagnostics.
         scenario = assignment.scenario
         scenario_meta = {
             "meta_scenario_id": assignment.scenario_id,
@@ -414,7 +451,9 @@ def evaluate_frozen_phase3_policy(
                 }
             )
 
+    # ---- Summary over all scenarios ----
     selected_model = str(selection["selected_model"])
+    # Mean regrets use only the scenarios where they are defined.
     top1_regrets = [
         float(row["top1_ranking_regret_db"])
         for row in scenario_metrics
@@ -425,6 +464,7 @@ def evaluate_frozen_phase3_policy(
         for row in scenario_metrics
         if row["top5_shortlist_regret_db"] is not None
     ]
+    # The final report: what was tested, with what, and how well each method did.
     report = {
         "phase": {
             "phase3-v1": "phase3-final-test-v1",
@@ -449,6 +489,7 @@ def evaluate_frozen_phase3_policy(
         "test_set_skin_fractions": sorted(
             {item.scenario.skin_fraction for item in assignments}
         ),
+        # Which test losses lie inside and which outside the training range (Phase 4 and 5 only).
         "test_set_loss_regimes": (
             {
                 "interpolation_loss_levels_db": list(
@@ -500,6 +541,7 @@ def evaluate_frozen_phase3_policy(
                 else None
             ),
         },
+        # How many different candidates each method chose across scenarios.
         "recommendation_diversity": {
             "model_top1": _recommendation_diversity(
                 scenario_metrics,
@@ -514,6 +556,7 @@ def evaluate_frozen_phase3_policy(
                 "coarse_to_fine_candidate_id",
             ),
         },
+        # Acquisition cost: candidate evaluations and symbols per evaluation.
         "acquisition": {
             "mean_policy_candidate_evaluations": _mean(
                 [float(row["policy_candidate_evaluations"]) for row in scenario_metrics]
@@ -570,6 +613,7 @@ def evaluate_frozen_phase3_policy(
         "scenarios": scenario_metrics,
         "prbs_runs": ber_rows,
     }
+    # Write the outputs (the BER file only when the PRBS check ran).
     target_dir.mkdir(parents=True, exist_ok=False)
     _write_csv(
         target_dir / "test_candidate_outcomes.csv",
@@ -603,6 +647,7 @@ def _candidate_features(
     catalog: tuple[ThreeStageCtle, ...],
     feature_columns: tuple[str, ...],
 ) -> list[dict[str, float]]:
+    # 16 pulse taps + 1 fit residual, all finite.
     if reference_features.shape != (17,) or not np.isfinite(reference_features).all():
         raise ValueError("test reference features are invalid")
     reference_names = (
@@ -611,6 +656,8 @@ def _candidate_features(
     )
     base_features = dict(zip(reference_names, reference_features, strict=True))
     features = []
+    # Per candidate: the shared reference features plus its three normalized controls,
+    # keeping only the whitelisted columns, in whitelist order.
     for candidate in catalog:
         row = {
             **base_features,
@@ -623,6 +670,7 @@ def _candidate_features(
 
 
 def _best_evaluation(results: list[CandidateEvaluation]) -> CandidateEvaluation:
+    # Best valid result: highest minimum-eye SNR, ties broken by the smaller ID.
     valid_results = [result for result in results if result.valid]
     if not valid_results:
         raise ValueError("candidate set contains no valid evaluation")
@@ -633,6 +681,7 @@ def _best_evaluation(results: list[CandidateEvaluation]) -> CandidateEvaluation:
 
 
 def _ltp_summary(result: CandidateEvaluation) -> dict[str, object] | None:
+    # Short LTP record for the JSON report (None if no LTP was measured).
     if result.ltp is None:
         return None
     return {
@@ -652,11 +701,13 @@ def _verify_selected_candidates(
     rows: list[dict[str, object]],
 ) -> dict[str, object]:
     runs: dict[str, dict[str, object]] = {}
+    # PRBS-check the ML policy's choice and the baseline's choice.
     for policy_name, result in (
         ("ml_policy", policy_best),
         ("coarse_to_fine", coarse_best),
     ):
         key = (assignment.scenario_id, result.candidate_id)
+        # Simulate each (scenario, candidate) pair once; the test seed differs from the training seed.
         if key not in cache:
             prbs = evaluator.verify_prbs(
                 prepared,
@@ -675,6 +726,7 @@ def _verify_selected_candidates(
                 "ci_high": prbs.ci[1],
                 "symbol_error_run_lengths": json.dumps(prbs.symbol_error_runs),
             }
+        # One BER row per method, even when both chose the same candidate.
         record = {
             "meta_scenario_id": assignment.scenario_id,
             "policy_name": policy_name,
@@ -687,6 +739,7 @@ def _verify_selected_candidates(
 
 
 def three_stage_ctle_catalog_by_id(candidate_id: str) -> ThreeStageCtle:
+    # Look a candidate up by its ID.
     for candidate in three_stage_ctle_catalog():
         if candidate.candidate_id == candidate_id:
             return candidate
@@ -694,10 +747,13 @@ def three_stage_ctle_catalog_by_id(candidate_id: str) -> ThreeStageCtle:
 
 
 def _optional_number(value: float | None) -> float | str:
+    # Finite numbers as float; None, NaN and infinity become an empty cell.
     return float(value) if value is not None and np.isfinite(value) else ""
 
 
 def _scenario_csv_row(row: dict[str, object]) -> dict[str, object]:
+    # CSV version of a metrics row: the list and the two BER fields (which may be None)
+    # are stored as JSON text; missing fields become empty cells.
     return {
         field: json.dumps(row[field])
         if field in ("model_top5_candidate_ids", "policy_bert_best_ber", "coarse_to_fine_bert_best_ber")
@@ -707,6 +763,7 @@ def _scenario_csv_row(row: dict[str, object]) -> dict[str, object]:
 
 
 def _mean(values: list[float]) -> float | None:
+    # Mean of a list, or None for an empty list.
     return float(np.mean(values)) if values else None
 
 
@@ -714,6 +771,7 @@ def _recommendation_diversity(
     rows: list[dict[str, object]],
     field: str,
 ) -> dict[str, object]:
+    # How many distinct candidates were chosen, and how often each one.
     counts = Counter(str(row[field]) for row in rows)
     return {
         "unique_candidate_count": len(counts),
@@ -722,6 +780,7 @@ def _recommendation_diversity(
 
 
 def _scenario_set_sha256(assignments: tuple[Phase2Scenario, ...]) -> str:
+    # Fingerprint of the frozen scenario list: SHA-256 of a canonical JSON encoding.
     scenarios = [
         {
             "scenario_id": item.scenario_id,
@@ -743,6 +802,7 @@ def _scenario_set_sha256(assignments: tuple[Phase2Scenario, ...]) -> str:
 
 
 def _sha256(path: Path) -> str:
+    # SHA-256 of a file, read in 1 MiB chunks.
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -755,6 +815,7 @@ def _write_csv(
     fields: tuple[str, ...],
     rows: list[dict[str, object]],
 ) -> None:
+    # Mode "x" refuses to overwrite an existing file.
     with path.open("x", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
@@ -762,12 +823,15 @@ def _write_csv(
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    # Mode "x" refuses to overwrite; allow_nan=False rejects NaN and infinity (not valid JSON).
     with path.open("x", encoding="utf-8") as stream:
         json.dump(payload, stream, indent=2, sort_keys=True, allow_nan=False)
         stream.write("\n")
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Command line: python -m serdes_sim.ctle_test_eval [--phase2 ...] [--phase3 ...]
+    # [--output ...] [--test-set ...] [--verify-ber]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--phase2",
@@ -799,6 +863,7 @@ def main(argv: list[str] | None = None) -> int:
         help="also run selected-candidate PRBS31 BERT-style verification",
     )
     args = parser.parse_args(argv)
+    # Default folders of each test set.
     model_dir = args.phase3 or Path(
         "data/ml_equalizer/phase5-v1"
         if args.test_set == "phase5-v1"
@@ -818,6 +883,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     def report_progress(index: int, total: int, assignment: Phase2Scenario) -> None:
+        # One line per scenario, printed immediately.
         print(f"[{index}/{total}] test: {assignment.scenario_id}", flush=True)
 
     summary = evaluate_frozen_phase3_policy(

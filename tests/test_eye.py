@@ -119,6 +119,34 @@ def test_histogram_ltp_uses_raw_peak_and_valley_counts():
     assert not any(result.censored_eyes)
 
 
+def test_histogram_ltp_average_rule_uses_the_mean_of_neighboring_peaks():
+    rng = np.random.default_rng(7)
+    # Unequal level populations, so the "minimum" and "average" rules differ.
+    samples = np.concatenate(
+        [
+            rng.normal(center, 0.7, count)
+            for center, count in ((-6.0, 20_000), (-2.0, 40_000), (2.0, 30_000), (6.0, 30_000))
+        ]
+    )
+    minimum = histogram_ltp(samples)
+    average = histogram_ltp(samples, peak_rule="average")
+    assert minimum.valid and average.valid
+    # Same histogram, so the same peaks and valleys under both rules.
+    assert average.peak_counts == minimum.peak_counts
+    assert average.valley_counts == minimum.valley_counts
+    # CMIS: LTP_i = (P_i + P_(i+1)) / (2 V_i).
+    expected = [
+        10 * np.log10(0.5 * (average.peak_counts[i] + average.peak_counts[i + 1]) / average.valley_counts[i])
+        for i in range(3)
+    ]
+    assert np.allclose(average.per_eye_db, expected)
+    # The mean of two peaks is never below the smaller one.
+    assert all(a >= m for a, m in zip(average.per_eye_db, minimum.per_eye_db))
+    # Only the two documented rules are accepted.
+    with pytest.raises(ValueError):
+        histogram_ltp(samples, peak_rule="median")
+
+
 def test_closed_eye_is_negative():
     assert eye_heights([-3, -1, 1, 3], [0.5] * 4, n_sigma=3.0).max() < 0
 

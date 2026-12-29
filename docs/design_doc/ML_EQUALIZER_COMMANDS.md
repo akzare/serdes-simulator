@@ -56,6 +56,29 @@ Run the full project test suite before opening the PR:
 python -m pytest -q
 ```
 
+This is what the GitHub Actions workflow (`.github/workflows/tests.yml`) runs
+for every pull request that changes `src/`, `tests/`, `docs/` or the project
+files: it installs `".[dev,notebooks,ml]"` and runs `python -m pytest -q` on
+Ubuntu with Python 3.10 and 3.12. To match it locally, install the same
+extras first:
+
+```powershell
+python -m pip install -e ".[dev,notebooks,ml]"
+python -m pytest -q
+```
+
+If a Python 3.10 interpreter is installed (`py -0` lists them), check that
+version too, in an environment outside the repository:
+
+```powershell
+py -3.10 -m venv $env:USERPROFILE\.venvs\serdes-py310
+& $env:USERPROFILE\.venvs\serdes-py310\Scripts\python.exe -m pip install -e ".[dev,notebooks,ml]"
+& $env:USERPROFILE\.venvs\serdes-py310\Scripts\python.exe -m pytest -q
+```
+
+After pushing, the result is on the pull request's **Checks** tab. The PR is
+ready to merge when both `test (3.10)` and `test (3.12)` pass.
+
 Check staged changes before committing:
 
 ```powershell
@@ -302,3 +325,90 @@ python -m serdes_sim.ctle_test_eval `
 Keep the Phase 4 and Phase 5 holdouts separate from training. The evaluator
 checks the model, dataset, and holdout versions match, and refuses to run the
 Phase 5 holdout with a Phase 3 model.
+
+## V2 Stage 1a: does the CTLE choice matter?
+
+This stage uses the new benchmark profile `ml-equalizer-3stage-sim-v2`
+([definition](ML_EQUALIZER_BENCHMARK_3STAGE_V2.md)). It trains no ML model
+and reads no Phase 2–5 output. For every receiver profile (P1–P4) and each of
+24 declared scenarios, it measures all 625 CTLE candidates. The 125 shelf-off
+candidates are the V1 catalog, so V1 and V2 catalogs are compared on the same
+measurements. Every output directory below must not exist yet; the command
+refuses to overwrite one.
+
+### Step 1: check the code
+
+```powershell
+python -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_v2_diagnostic.py tests/test_eye.py -q
+python -m serdes_sim.ctle_v2_diagnostic --help
+```
+
+### Step 2: quick run (about 1 minute)
+
+Two scenarios and 4,000-symbol streams. It only checks that the command runs
+end to end; do not analyze its numbers.
+
+```powershell
+Test-Path .\data\ml_equalizer\v2-stage1a-diagnostic-quick
+python -m serdes_sim.ctle_v2_diagnostic --quick
+```
+
+### Step 3: main run (about 10–15 minutes on 8 cores)
+
+All four profiles, 24 scenarios and 625 candidates: 60,000 candidate
+evaluations with 50,000 training and 50,000 measurement symbols each, using
+the converged least-squares equalizer. That is about 50 CPU-minutes; the
+command uses all CPU cores but one by default (`--workers` changes this).
+
+```powershell
+Test-Path .\data\ml_equalizer\v2-stage1a-diagnostic
+python -m serdes_sim.ctle_v2_diagnostic --output data\ml_equalizer\v2-stage1a-diagnostic
+```
+
+It prints one line per profile and scenario, then the gate result per
+profile. Results are written only at the end, so an interrupted run must be
+started again (into a new or deleted output directory).
+
+### Step 4 (optional): NLMS check for P1 and P3 (about 40 minutes on 8 cores)
+
+The same grid with the adaptive NLMS trainer (the V1 label definition), for
+the two profiles where NLMS converges. Run it after Step 3.
+
+```powershell
+Test-Path .\data\ml_equalizer\v2-stage1a-diagnostic-nlms
+python -m serdes_sim.ctle_v2_diagnostic --trainer nlms --profiles P1,P3 --output data\ml_equalizer\v2-stage1a-diagnostic-nlms
+```
+
+### In WSL
+
+```bash
+python3 -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_v2_diagnostic.py tests/test_eye.py -q
+python3 -m serdes_sim.ctle_v2_diagnostic --quick
+if [ -e data/ml_equalizer/v2-stage1a-diagnostic ]; then
+  echo "Output already exists; select a new output path."
+else
+  python3 -m serdes_sim.ctle_v2_diagnostic --output data/ml_equalizer/v2-stage1a-diagnostic
+fi
+python3 -m serdes_sim.ctle_v2_diagnostic --trainer nlms --profiles P1,P3 \
+  --output data/ml_equalizer/v2-stage1a-diagnostic-nlms
+```
+
+### Outputs
+
+Each run writes five files:
+
+- `report.md`: the Stage 1 gate and the main tables. Read this first.
+- `summary.json`: statistics per profile and catalog, means per loss level,
+  shelf statistics and the gate.
+- `scenario_summary.csv`: one row per profile, scenario and catalog: oracle,
+  reference and center scores, headroom, best-constant regret, near ties,
+  coarse-to-fine regret and evaluation count, shelf benefit, failures.
+- `candidate_scores.csv`: one row per profile, scenario and candidate (60,000
+  rows in the main run).
+- `manifest.json`: versions, evaluator settings, profiles and every
+  scenario's declared and derived values.
+
+The gate passes if at least one profile has a mean oracle headroom over
+`ctle-S0-L2-M2-H2` of at least 0.5 dB with the 625-candidate catalog. When
+Steps 3 and 4 are done, keep the output directories unchanged; they are the
+input for the Stage 1a analysis.

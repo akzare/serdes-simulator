@@ -21,14 +21,20 @@ from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+# Fixed seed of every model, so training is reproducible.
 MODEL_SEED = 20261221
+# The policy measures the model's K best-predicted candidates.
 TOP_K = 5
+# Numeric slack when checking whether a feature lies inside the training range.
 SUPPORT_TOLERANCE = 1e-9
+# Model version -> the dataset version it must be trained on.
 MODEL_DATASET_VERSIONS = {
     "phase3-v1": "phase2-v1",
     "phase5-v1": "phase5-v1",
 }
+# The three competing regressors.
 MODEL_IDS = ("linear_ridge", "extra_trees", "mlp_16x16")
+# Their settings, written to the report (must match _make_model).
 MODEL_SPECS = {
     "linear_ridge": {
         "estimator": "Ridge",
@@ -58,6 +64,7 @@ MODEL_SPECS = {
         "standardized_features": True,
     },
 }
+# Columns of validation_predictions.csv.
 PREDICTION_FIELDS = (
     "model_id",
     "meta_scenario_id",
@@ -79,10 +86,10 @@ class Phase3Summary:
 
 @dataclass(frozen=True)
 class _Dataset:
-    manifest: dict[str, Any]
-    labels: list[dict[str, str]]
-    baselines: dict[str, dict[str, str]]
-    feature_columns: tuple[str, ...]
+    manifest: dict[str, Any]  # the dataset's manifest.json
+    labels: list[dict[str, str]]  # rows of candidate_labels.csv (as text)
+    baselines: dict[str, dict[str, str]]  # scenario ID -> its scenario_baselines.csv row
+    feature_columns: tuple[str, ...]  # the model's input columns, from the manifest
 
 
 def train_phase3_rankers(
@@ -91,11 +98,13 @@ def train_phase3_rankers(
     model_version: str = "phase3-v1",
 ) -> Phase3Summary:
     """Fit three rankers on train scenarios and freeze a validation-selected policy."""
+    # Never overwrite saved results.
     dataset_path = Path(dataset_dir)
     target_dir = Path(output_dir)
     if target_dir.exists():
         raise FileExistsError(f"output directory already exists: {target_dir}")
 
+    # Load and check the dataset, and make sure it is the version this model expects.
     dataset = _load_dataset(dataset_path)
     expected_dataset_version = MODEL_DATASET_VERSIONS.get(model_version)
     if expected_dataset_version is None:
@@ -104,6 +113,7 @@ def train_phase3_rankers(
         raise ValueError(
             f"{model_version} requires dataset version {expected_dataset_version}"
         )
+    # Split the rows by their scenario's split.
     train_rows = [row for row in dataset.labels if row["meta_split"] == "train"]
     validation_rows = [
         row for row in dataset.labels if row["meta_split"] == "validation"
@@ -113,6 +123,7 @@ def train_phase3_rankers(
     if not train_scenarios or not validation_scenarios:
         raise ValueError("Phase 3 requires both train and validation scenarios")
 
+    # Training uses valid labels only; validation predicts every row (invalid ones too).
     x_train, y_train = _training_arrays(train_rows, dataset.feature_columns)
     _, y_validation = _training_arrays(
         validation_rows, dataset.feature_columns
@@ -120,6 +131,7 @@ def train_phase3_rankers(
     if y_validation.size == 0:
         raise ValueError("validation split has no valid candidate labels")
     x_validation = _feature_matrix(validation_rows, dataset.feature_columns)
+    # Per-feature training range: inputs outside it make the policy fall back.
     support_min = np.min(
         _feature_matrix(train_rows, dataset.feature_columns), axis=0
     )
@@ -130,6 +142,7 @@ def train_phase3_rankers(
     if not isinstance(evaluator_config, dict):
         raise ValueError("manifest is missing evaluator_config")
 
+    # Fit each model on train, predict validation, time both steps and score the policy.
     model_results: dict[str, dict[str, Any]] = {}
     prediction_rows: list[dict[str, object]] = []
     for model_id in MODEL_IDS:
@@ -155,6 +168,8 @@ def train_phase3_rankers(
         )
         prediction_rows.extend(rows)
 
+    # Select the model with the lowest mean policy regret on validation
+    # (ties: lower prediction RMSE, then model ID).
     selected_model_id = min(
         MODEL_IDS,
         key=lambda model_id: (
@@ -164,6 +179,7 @@ def train_phase3_rankers(
         ),
     )
 
+    # Refit the selected model on train + validation; this frozen model is saved.
     development_rows = train_rows + validation_rows
     x_development, y_development = _training_arrays(
         development_rows, dataset.feature_columns
@@ -172,6 +188,8 @@ def train_phase3_rankers(
     final_fit_started = time.perf_counter()
     frozen_model.fit(x_development, y_development)
     final_fit_seconds = time.perf_counter() - final_fit_started
+    # The frozen selection policy: how to rank, measure and fall back.
+    # Note: the support envelope stays the train-split range computed above.
     selection = {
         "phase": model_version,
         "dataset_version": expected_dataset_version,
@@ -205,6 +223,7 @@ def train_phase3_rankers(
             "No test-family labels or outcomes were loaded, evaluated, or used."
         ),
     }
+    # Full comparison report: library versions, input file hashes, sizes and per-model results.
     report = {
         "phase": model_version,
         "dataset_version": dataset.manifest.get("dataset_version"),
@@ -239,6 +258,7 @@ def train_phase3_rankers(
         "test_scenarios_used": False,
     }
 
+    # Save the frozen model, record its hash and size, then write the reports.
     target_dir.mkdir(parents=True, exist_ok=False)
     joblib.dump(frozen_model, target_dir / "selected_model.joblib")
     selection["selected_model_sha256"] = _sha256(
@@ -267,6 +287,7 @@ def _load_dataset(dataset_dir: Path) -> _Dataset:
     baselines_path = dataset_dir / "scenario_baselines.csv"
     with manifest_path.open(encoding="utf-8") as stream:
         manifest = json.load(stream)
+    # The manifest's feature whitelist: non-empty, unique names, all starting with "feature_".
     feature_columns = manifest.get("model_feature_columns")
     if (
         not isinstance(feature_columns, list)
@@ -275,6 +296,7 @@ def _load_dataset(dataset_dir: Path) -> _Dataset:
         or len(set(feature_columns)) != len(feature_columns)
     ):
         raise ValueError("manifest has an invalid model_feature_columns whitelist")
+    # Number of candidates every scenario must have.
     expected_candidate_count = manifest.get("candidate_count")
     if (
         isinstance(expected_candidate_count, bool)
@@ -289,6 +311,7 @@ def _load_dataset(dataset_dir: Path) -> _Dataset:
         baseline_rows = list(csv.DictReader(stream))
     if not labels or not baseline_rows:
         raise ValueError("Phase 2 candidate labels and scenario baselines must be non-empty")
+    # Both files must have the columns this module reads.
     required_label_columns = {
         "meta_scenario_id",
         "meta_split",
@@ -311,14 +334,17 @@ def _load_dataset(dataset_dir: Path) -> _Dataset:
         missing = sorted(required_baseline_columns - set(baseline_rows[0]))
         raise ValueError(f"scenario baselines are missing required columns: {missing}")
 
+    # Leakage guard: no test rows may reach training.
     if any(row["meta_split"] not in ("train", "validation") for row in labels):
         raise ValueError("Phase 3 input may contain train/validation rows only")
+    # One baseline row per scenario.
     baseline_by_id: dict[str, dict[str, str]] = {}
     for row in baseline_rows:
         scenario_id = row["meta_scenario_id"]
         if scenario_id in baseline_by_id:
             raise ValueError(f"duplicate scenario baseline: {scenario_id}")
         baseline_by_id[scenario_id] = row
+    # Each scenario lies in exactly one split and lists each candidate once.
     scenario_split: dict[str, str] = {}
     scenario_candidates: dict[str, set[str]] = {}
     for row in labels:
@@ -332,6 +358,7 @@ def _load_dataset(dataset_dir: Path) -> _Dataset:
         if candidate_id in candidates:
             raise ValueError(f"duplicate candidate {candidate_id} in scenario {scenario_id}")
         candidates.add(candidate_id)
+    # Every scenario has the full catalog and a baseline row with the same split.
     for scenario_id, candidate_ids in scenario_candidates.items():
         if len(candidate_ids) != expected_candidate_count:
             raise ValueError(
@@ -344,6 +371,7 @@ def _load_dataset(dataset_dir: Path) -> _Dataset:
     if set(baseline_by_id) != set(scenario_candidates):
         raise ValueError("baseline and candidate-label scenario IDs do not match")
 
+    # A valid candidate has a target value; an invalid one has none.
     for row in labels:
         valid = _parse_bool(row["diagnostic_candidate_valid"])
         target = row["target_minimum_eye_snr_db"].strip()
@@ -355,6 +383,7 @@ def _load_dataset(dataset_dir: Path) -> _Dataset:
 
 
 def _parse_bool(value: str) -> bool:
+    # CSV text "True"/"1" or "False"/"0" (any case); anything else is an error.
     normalized = value.strip().lower()
     if normalized in ("true", "1"):
         return True
@@ -364,6 +393,7 @@ def _parse_bool(value: str) -> bool:
 
 
 def _scenario_ids(rows: list[dict[str, str]]) -> set[str]:
+    # The distinct scenarios among the rows.
     return {row["meta_scenario_id"] for row in rows}
 
 
@@ -371,6 +401,7 @@ def _feature_matrix(
     rows: list[dict[str, str]],
     feature_columns: tuple[str, ...],
 ) -> np.ndarray:
+    # One row per CSV row, one column per feature, all finite numbers.
     matrix = np.asarray(
         [[float(row[name]) for name in feature_columns] for row in rows],
         dtype=float,
@@ -384,6 +415,7 @@ def _training_arrays(
     rows: list[dict[str, str]],
     feature_columns: tuple[str, ...],
 ) -> tuple[np.ndarray, np.ndarray]:
+    # Features and targets of the valid candidates only (invalid ones have no target).
     valid_rows = [row for row in rows if _parse_bool(row["diagnostic_candidate_valid"])]
     if not valid_rows:
         raise ValueError("each train/validation split must contain valid candidate labels")
@@ -398,9 +430,12 @@ def _training_arrays(
 
 
 def _make_model(model_id: str) -> Any:
+    # A fresh, unfitted model with the settings listed in MODEL_SPECS.
     if model_id == "linear_ridge":
+        # Standardized features, then ridge regression.
         return make_pipeline(StandardScaler(), Ridge(alpha=1.0))
     if model_id == "extra_trees":
+        # Randomized tree ensemble (works on unscaled features).
         return ExtraTreesRegressor(
             n_estimators=100,
             min_samples_leaf=2,
@@ -410,6 +445,7 @@ def _make_model(model_id: str) -> Any:
             n_jobs=1,
         )
     if model_id == "mlp_16x16":
+        # Standardized features, then a small neural network with two hidden layers of 16.
         return make_pipeline(
             StandardScaler(),
             MLPRegressor(
@@ -438,6 +474,8 @@ def _score_model(
     fit_seconds: float,
     prediction_seconds: float,
 ) -> tuple[dict[str, Any], list[dict[str, object]]]:
+    # Group the predictions by scenario, write one prediction row each, and collect
+    # the valid labels for the prediction-error metrics.
     grouped: dict[str, list[tuple[dict[str, str], float]]] = {}
     prediction_rows: list[dict[str, object]] = []
     valid_actual: list[float] = []
@@ -458,11 +496,13 @@ def _score_model(
         if _parse_bool(row["diagnostic_candidate_valid"]):
             valid_actual.append(float(row["target_minimum_eye_snr_db"]))
             valid_predicted.append(float(prediction))
+    # Prediction accuracy over the valid candidates.
     actual = np.asarray(valid_actual, dtype=float)
     predicted = np.asarray(valid_predicted, dtype=float)
     residual = predicted - actual
     mae = float(np.mean(np.abs(residual)))
     rmse = float(np.sqrt(np.mean(residual**2)))
+    # Policy metrics, accumulated per scenario.
     top1_regrets: list[float] = []
     top5_regrets: list[float] = []
     policy_regrets: list[float] = []
@@ -471,7 +511,9 @@ def _score_model(
     policy_candidate_evaluations = 0
     family_scenarios: dict[str, list[dict[str, Any]]] = {}
     for scenario_id, scored_rows in grouped.items():
+        # Rank: highest prediction first, ties by candidate ID.
         scored_rows.sort(key=lambda item: (-item[1], item[0]["meta_candidate_id"]))
+        # Out of distribution if any input lies outside the training range.
         scenario_features = _feature_matrix(
             [row for row, _ in scored_rows],
             dataset.feature_columns,
@@ -480,6 +522,7 @@ def _score_model(
             np.any(scenario_features < support_min - SUPPORT_TOLERANCE)
             or np.any(scenario_features > support_max + SUPPORT_TOLERANCE)
         )
+        # Oracle: the best measured score in the whole catalog.
         true_valid = [
             float(row["target_minimum_eye_snr_db"])
             for row, _ in scored_rows
@@ -489,6 +532,7 @@ def _score_model(
             raise ValueError(f"validation scenario {scenario_id} has no valid candidate")
         oracle = max(true_valid)
         baseline = dataset.baselines[scenario_id]
+        # Channel family label, e.g. "loss-12-skin-0.5".
         family = (
             f"loss-{float(baseline['meta_loss_db']):g}-"
             f"skin-{float(baseline['meta_skin_fraction']):g}"
@@ -501,6 +545,7 @@ def _score_model(
         }
         family_scenarios.setdefault(family, []).append(family_result)
         if is_ood:
+            # Out-of-distribution fallback: the policy runs coarse-to-fine instead.
             ood_scenarios += 1
             family_result["fallback"] = True
             coarse_score = float(baseline["coarse_to_fine_minimum_eye_snr_db"])
@@ -512,6 +557,7 @@ def _score_model(
             )
             continue
 
+        # Top-1 regret: taking the single best-predicted candidate (if it is valid).
         top1_row = scored_rows[0][0]
         if _parse_bool(top1_row["diagnostic_candidate_valid"]):
             top1_regret = max(
@@ -520,6 +566,7 @@ def _score_model(
             )
             top1_regrets.append(top1_regret)
             family_result["top1_regret_db"] = top1_regret
+        # Policy: measure the top K and keep the best valid one.
         top_k_valid = [
             row
             for row, _ in scored_rows[:TOP_K]
@@ -534,6 +581,7 @@ def _score_model(
             family_result["policy_regret_db"] = top5_regret
             policy_candidate_evaluations += TOP_K
         else:
+            # All top-K candidates invalid: fall back to coarse-to-fine (paying for both).
             invalid_shortlist_fallback_scenarios += 1
             family_result["fallback"] = True
             coarse_score = float(baseline["coarse_to_fine_minimum_eye_snr_db"])
@@ -546,9 +594,11 @@ def _score_model(
 
     scenario_count = len(grouped)
     in_distribution_scenarios = scenario_count - ood_scenarios
+    # Symbols per candidate evaluation, to turn evaluation counts into symbol costs.
     adaptation_symbols = int(evaluator_config["adaptation_symbols"])
     measurement_symbols = int(evaluator_config["measurement_symbols"])
     reference_symbols = int(evaluator_config["reference_symbols"])
+    # Conventional baseline over the same scenarios: its cost and its regret.
     coarse_evaluations = sum(
         int(dataset.baselines[scenario_id]["coarse_to_fine_candidate_evaluations"])
         for scenario_id in grouped
@@ -565,6 +615,7 @@ def _score_model(
         )
         for scenario_id, scored_rows in grouped.items()
     ]
+    # Mean regrets and fallback counts per channel family.
     family_metrics = {}
     for family, scenarios in sorted(family_scenarios.items()):
         family_metrics[family] = {
@@ -580,6 +631,7 @@ def _score_model(
             ),
             "fallback_scenarios": sum(bool(item["fallback"]) for item in scenarios),
         }
+    # Everything the model comparison report needs for this model.
     result = {
         "validation_prediction_mae_db": mae,
         "validation_prediction_rmse_db": rmse,
@@ -628,10 +680,12 @@ def _score_model(
 
 
 def _mean_or_none(values: list[float]) -> float | None:
+    # Mean of a list, or None for an empty list (stored as null in JSON).
     return float(np.mean(values)) if values else None
 
 
 def _sha256(path: Path) -> str:
+    # SHA-256 of a file, read in 1 MiB chunks.
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -644,6 +698,7 @@ def _write_csv(
     fields: tuple[str, ...],
     rows: list[dict[str, object]],
 ) -> None:
+    # Mode "x" refuses to overwrite an existing file.
     with path.open("x", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
@@ -651,12 +706,14 @@ def _write_csv(
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    # Mode "x" refuses to overwrite; allow_nan=False rejects NaN and infinity (not valid JSON).
     with path.open("x", encoding="utf-8") as stream:
         json.dump(payload, stream, indent=2, sort_keys=True, allow_nan=False)
         stream.write("\n")
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Command line: python -m serdes_sim.ctle_ranker [--dataset ...] [--output ...] [--model-version ...]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--dataset",
@@ -677,6 +734,7 @@ def main(argv: list[str] | None = None) -> int:
         help="model version, which must match the dataset version",
     )
     args = parser.parse_args(argv)
+    # Default input and output folders of each model version.
     dataset_dir = args.dataset or Path(
         "data/ml_equalizer/phase2-v1"
         if args.model_version == "phase3-v1"

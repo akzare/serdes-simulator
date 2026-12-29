@@ -32,6 +32,7 @@ SIGNAL_POWER = 5.0  # mean of a**2 for equiprobable PAM4 levels -3, -1, +1, +3
 def noise_power_gain(fz: float, fp1: float, fp2: float, samples_per_ui: int = 16) -> float:
     """Variance of the UI-sampled CTLE output noise relative to the input noise variance."""
     psd = folded_noise_psd(fz, fp1, fp2, samples_per_ui, n_fft=2048)
+    # Variance = integral of the PSD over -0.5..0.5 = twice the integral over 0..0.5.
     return float(2.0 * trapezoid(psd, np.fft.rfftfreq(2048, d=1.0)))
 
 
@@ -40,6 +41,8 @@ def noise_autocovariance(fz: float, fp1: float, fp2: float, sigma_in: float, n_l
     f = np.fft.rfftfreq(n_fft, d=1.0)
     psd = folded_noise_psd(fz, fp1, fp2, samples_per_ui, n_fft)
     lags = np.arange(n_lags)
+    # Wiener-Khinchin: r[k] = sigma^2 * integral of PSD(f) * cos(2 pi f k) over -0.5..0.5
+    # (the PSD is even, so twice the integral over 0..0.5); one row per lag.
     return 2.0 * sigma_in**2 * trapezoid(psd[None, :] * np.cos(2 * np.pi * np.outer(lags, f)), f, axis=1)
 
 
@@ -56,18 +59,25 @@ def wiener_mmse(pulse, cursor: int, noise, n_pre: int, n_post: int, signal_power
     r = np.atleast_1d(np.asarray(noise, dtype=float))
     if r.ndim != 1 or r[0] < 0:
         raise ValueError("noise must be a non-negative variance or a 1-D autocovariance array")
+    # Autocovariance padded with zeros (or cut) to one value per tap lag.
     r = np.concatenate([r, np.zeros(max(0, n_taps - r.size))])[:n_taps]
+    # Toeplitz noise covariance between the FFE taps: entry (i, j) = r[|i - j|].
     noise_cov = r[np.abs(np.subtract.outer(np.arange(n_taps), np.arange(n_taps)))]
+    # Output index where the FFE should reproduce the transmitted symbol.
     delay = cursor + n_pre
+    # Convolution matrix: conv @ w is the pulse filtered by the FFE taps w.
     conv = np.zeros((p.size + n_taps - 1, n_taps))
     for k in range(n_taps):
         conv[k : k + p.size, k] = p
+    # Ideal combined response: a single 1 at the decision delay.
     goal = np.zeros(conv.shape[0])
     if delay >= goal.size:
         raise ValueError("decision delay is beyond the combined response")
     goal[delay] = 1.0
+    # Normal equations of the MMSE FFE: (P * C^T C + R) w = P * C^T goal.
     gram = signal_power * conv.T @ conv + noise_cov
     w = np.linalg.solve(gram, signal_power * conv.T @ goal)
+    # Residual ISI of the equalized response, and the noise passed by the taps.
     err = conv @ w - goal
     return float(signal_power * err @ err + w @ noise_cov @ w)
 
@@ -87,6 +97,7 @@ class CtleTuning:
 
     @property
     def improvement_db(self) -> float:
+        # Gain of the best CTLE over no CTLE.
         return self.best_snr_db - self.baseline_snr_db
 
 
@@ -116,22 +127,29 @@ def tune_ctle(
     n_taps = n_pre + 1 + n_post
 
     def score(imp, noise):
+        # Symbol-spaced pulse of the (filtered) channel, then its MMSE-SNR with this noise.
         p, c = ui_pulse_response(imp, sps, pulse_pre, pulse_post, normalize=False)
         return mmse_snr_db(wiener_mmse(p, c, noise, n_pre, n_post))
 
     impulse = np.asarray(impulse, dtype=float)
+    # Without a CTLE the sampled input noise is white with variance sigma_in**2.
     baseline = score(impulse, sigma_in**2)
     rows = []
+    # Every (zero, pole, pole) combination of the grids.
     for fz, fp1, fp2 in product(fz_grid, fp1_grid, fp2_grid):
+        # Only zero-below-poles shapes are CTLEs.
         if not fz < fp1 < fp2:
             continue
+        # Optionally skip CTLEs that do not boost Nyquist enough.
         peaking = ctle_peaking_db(fz, fp1, fp2)
         if min_peaking_db is not None and peaking < min_peaking_db:
             continue
+        # Score with the CTLE applied to both the signal and the noise.
         filtered = apply_ctle(impulse, fz, fp1, fp2, sps)
         rows.append((fz, fp1, fp2, score(filtered, noise_autocovariance(fz, fp1, fp2, sigma_in, n_taps, sps)), peaking))
     if not rows:
         raise ValueError("no valid (fz < fp1 < fp2) combination in the grids that meets min_peaking_db")
+    # Best SNR first.
     rows.sort(key=lambda r: -r[3])
     best = rows[0]
     return CtleTuning(best=best[:3], best_snr_db=best[3], baseline_snr_db=baseline, peaking_db=best[4], table=rows)

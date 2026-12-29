@@ -21,6 +21,7 @@ import numpy as np
 
 from .signal import LEVELS
 
+# Largest level magnitude (3) and the distance between adjacent levels (2).
 _LEVEL_MAX = float(np.max(np.abs(LEVELS)))
 _SPACING = 2.0
 
@@ -28,13 +29,16 @@ _SPACING = 2.0
 def isi_summary(pulse, cursor: int) -> dict:
     """Main cursor, pre/post-cursor sums, and the ISI-to-main ratio of a pulse."""
     p = np.asarray(pulse, dtype=float)
+    # The cursor must point inside the pulse and at a non-zero sample.
     if not 0 <= cursor < p.size:
         raise ValueError("cursor out of range")
     main = abs(p[cursor])
     if main == 0:
         raise ValueError("main cursor is zero")
+    # Total magnitude of the samples before (pre-cursor) and after (post-cursor) the main one.
     pre = float(np.abs(p[:cursor]).sum())
     post = float(np.abs(p[cursor + 1 :]).sum())
+    # isi_ratio > 1 means the worst-case ISI is larger than the main cursor.
     return {"main": float(p[cursor]), "pre_sum": pre, "post_sum": post, "isi_ratio": (pre + post) / main}
 
 
@@ -43,7 +47,9 @@ def worst_case_eye_height(pulse, cursor: int) -> float:
     p = np.asarray(pulse, dtype=float)
     if not 0 <= cursor < p.size:
         raise ValueError("cursor out of range")
+    # Sum of |h[k]| over every sample except the main cursor.
     isi = float(np.abs(np.delete(p, cursor)).sum())
+    # Level gap (2 * h[c]) minus the worst ISI pushing each of the two levels inwards (3 * isi each).
     return _SPACING * float(p[cursor]) - 2.0 * _LEVEL_MAX * isi
 
 
@@ -54,14 +60,20 @@ def exhaustive_eye_heights(pulse, cursor: int, max_taps: int = 8) -> np.ndarray:
     worst_case_eye_height; the three values are equal for a symmetric level set.
     """
     p = np.asarray(pulse, dtype=float)
+    # 4**(taps - 1) patterns grow fast; refuse long pulses.
     if p.size > max_taps:
         raise ValueError(f"exhaustive search limited to {max_taps} taps")
     if not 0 <= cursor < p.size:
         raise ValueError("cursor out of range")
+    # The ISI taps: every sample except the main cursor.
     others = np.delete(p, cursor)
+    # Every combination of neighbour levels, one row per data pattern.
     patterns = np.array(list(itertools.product(LEVELS.astype(float), repeat=others.size))) if others.size else np.zeros((1, 0))
+    # ISI value of each pattern.
     isi = patterns @ others
+    # The extremes: the worst pattern pushes a level down (lowest) or up (highest).
     lowest = isi.min()
     highest = isi.max()
     levels = LEVELS.astype(float)
+    # Eye i: lowest possible upper level minus highest possible lower level.
     return np.array([(p[cursor] * levels[i + 1] + lowest) - (p[cursor] * levels[i] + highest) for i in range(3)])
