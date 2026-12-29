@@ -7,10 +7,11 @@
 - `ctle_benchmark_v2`: receiver profiles P1–P4 (three FFE lengths and an FFE + 4-tap DFE), Mueller–Müller and bang-bang clock-recovery proxies at 1/64 UI, NEXT/FEXT crosstalk that passes through the victim's CTLE, noise added after the CTLE, a 200-UI pulse window, CMIS-style LTP, an exact fast DFE, a least-squares trainer, and an N-control coarse-to-fine search.
 - `ctle_v2_diagnostic`: the Stage 1a command; measures every profile over a declared 24-scenario grid with 125 and 625 candidates and reports oracle headroom, best-constant regret, near ties, coarse-to-fine regret, shelf benefit and the Stage 1 gate.
 - `ctle_v2_analysis`: analysis of a finished diagnostic run, without new measurements. It reports eye SNR levels, the gate without links that fail with any CTLE, factor breakdowns, lookup policies with leave-one-out regret, the shelf fixed at one code, catalog-edge effects, the score landscape and measurement health, and optionally compares two runs of the same grid candidate by candidate (for example NLMS against LS). It writes `analysis.md` and `analysis.json`.
+- `ctle_v2_range_probe`: the catalog-range probe. It adds stronger codes below code 0 to every V1 stage (each zero ladder continued with its average step, same poles; codes 0–4 unchanged), measures the 1,715-candidate catalog for P1 and P4 on the Stage 1a grid, and reports the range gain over the 625-candidate catalog against a pre-registered 0.2 dB decision rule. An optional check confirms that the 625 shared candidates reproduce a Stage 1a run. Its output directory can also be read by `ctle_v2_analysis`, whose catalog-position table now shows each control's own code range.
 - `eye.histogram_ltp`: new `peak_rule="average"` for the CMIS LTP definition; the default `"minimum"` keeps V1 results unchanged.
 
 **Documentation**
-- `ML_EQUALIZER_V2_PLAN.md` (revision 3), `ML_EQUALIZER_V1_AUDIT.md`, `PAM4_SERDES_REFERENCE_NOTES.md` and the V2 benchmark definition `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`; Stage 1a commands in `ML_EQUALIZER_COMMANDS.md`.
+- `ML_EQUALIZER_V2_PLAN.md` (revision 3), `ML_EQUALIZER_V1_AUDIT.md`, `PAM4_SERDES_REFERENCE_NOTES.md` and the V2 benchmark definition `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`; Stage 1a and catalog-range probe commands in `ML_EQUALIZER_COMMANDS.md`.
 - Line-by-line inline comments in every module of `src/serdes_sim/`. Only comments were added: the code and docstrings are unchanged (each file's syntax tree is identical to the previous version).
 
 ## 0.2.0

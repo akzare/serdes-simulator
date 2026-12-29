@@ -162,6 +162,9 @@ def load_run(path: str | Path) -> DiagnosticRun:
     column_of = {candidate_id: j for j, candidate_id in enumerate(candidate_ids)}
     shape = (len(scenario_ids), len(candidate_ids))
     profile_names = tuple(manifest["profiles"])
+    # Without a profile there are no rows, so nothing to analyze.
+    if not profile_names:
+        raise ValueError(f"{path}: the manifest lists no receiver profile")
     # Empty matrices per profile; every cell must be filled from the CSV.
     matrices = {
         name: {
@@ -177,8 +180,10 @@ def load_run(path: str | Path) -> DiagnosticRun:
     }
     # Which cells were filled, to detect missing rows.
     filled = {name: np.zeros(shape, dtype=bool) for name in profile_names}
-    # The four codes of every candidate (-1 until its first row is read).
-    codes = np.full((len(candidate_ids), len(CODE_COLUMNS)), -1, dtype=int)
+    # The four codes of every candidate, read from its rows. Every candidate has
+    # rows (checked below), so no candidate keeps these initial zeros. (Codes can
+    # be negative: the catalog-range probe adds codes below 0.)
+    codes = np.zeros((len(candidate_ids), len(CODE_COLUMNS)), dtype=int)
 
     with (path / "candidate_scores.csv").open(encoding="utf-8", newline="") as stream:
         for row in csv.DictReader(stream):
@@ -224,7 +229,8 @@ def load_run(path: str | Path) -> DiagnosticRun:
 
 
 # ---------------------------------------------------------- basic operations
-def _difference(a, b) -> np.ndarray:
+# finite_difference and finite_mean are public because ctle_v2_range_probe uses them too.
+def finite_difference(a, b) -> np.ndarray:
     """a - b where both are finite and NaN elsewhere (no warnings for infinities)."""
     a = np.asarray(a, dtype=float)
     b = np.asarray(b, dtype=float)
@@ -236,7 +242,7 @@ def _difference(a, b) -> np.ndarray:
     return out
 
 
-def _finite_mean(values) -> float | None:
+def finite_mean(values) -> float | None:
     """Mean of the finite values, or None if there is none."""
     array = np.asarray(values, dtype=float)
     # NaN (undefined) and infinite (invalid) entries do not take part.
@@ -307,7 +313,7 @@ def lookup_policy_regret(scores: np.ndarray, groups: Sequence[Sequence[int]], le
         if choice is None:
             continue
         # Best possible score minus the score of the entry, in this scenario.
-        regrets[i] = float(_difference(oracle[i], scores[i, choice]))
+        regrets[i] = float(finite_difference(oracle[i], scores[i, choice]))
     return regrets
 
 
@@ -360,7 +366,7 @@ def edge_steps(scores: np.ndarray, codes: np.ndarray, oracle: np.ndarray) -> dic
                 # A partial catalog may lack the neighbor, or its measurement may be invalid.
                 if k is not None and np.isfinite(scores[i, k]):
                     steps.append(scores[i, j] - scores[i, k])
-            entry[side] = {"code": int(edge), "count": count, "mean_step_db": _finite_mean(steps)}
+            entry[side] = {"code": int(edge), "count": count, "mean_step_db": finite_mean(steps)}
         result[name] = entry
     return result
 
@@ -404,11 +410,11 @@ def analyze_profile(run: DiagnosticRun, profile: str, floor_db: float = DEFAULT_
     oracle_col = oracle_columns(scores)
     # The v1 reference candidate and the headroom over it.
     reference = scores[:, run.reference_index]
-    headroom = _difference(oracle, reference)
+    headroom = finite_difference(oracle, reference)
     # Shelf benefit: the oracle minus the best candidate with the shelf off (shelf code 0).
     shelf_off = codes[:, 0] == 0
     best_shelf_off = scores[:, shelf_off].max(axis=1) if shelf_off.any() else np.full(n_scenarios, np.nan)
-    shelf_benefit = _difference(oracle, best_shelf_off)
+    shelf_benefit = finite_difference(oracle, best_shelf_off)
 
     # Lookup policies, in-sample and leave-one-out, one regret per scenario.
     policy_regrets = {}
@@ -452,9 +458,9 @@ def analyze_profile(run: DiagnosticRun, profile: str, floor_db: float = DEFAULT_
             at_level = np.array([level[name] == value for level in run.levels])
             factors[name][value] = {
                 "scenarios": int(at_level.sum()),
-                "headroom_db": _finite_mean(headroom[at_level]),
-                "best_constant_regret_db": _finite_mean(constant_regret[at_level]),
-                "shelf_benefit_db": _finite_mean(shelf_benefit[at_level]),
+                "headroom_db": finite_mean(headroom[at_level]),
+                "best_constant_regret_db": finite_mean(constant_regret[at_level]),
+                "shelf_benefit_db": finite_mean(shelf_benefit[at_level]),
             }
 
     # 4) Lookup policies.
@@ -472,7 +478,7 @@ def analyze_profile(run: DiagnosticRun, profile: str, floor_db: float = DEFAULT_
     # 5) Shelf. Best score per scenario with the shelf fixed at each code.
     shelf_codes, best_fixed = best_with_code_fixed(scores, codes, 0)
     # The same, relative to the first shelf code (code 0: shelf off).
-    relative = _difference(best_fixed, best_fixed[:, :1])
+    relative = finite_difference(best_fixed, best_fixed[:, :1])
     # Loss levels and channels (loss and skin share) in the grid's own order.
     losses = _first_appearance(level["loss"] for level in run.levels)
     channels = _first_appearance(_channel_label(level) for level in run.levels)
@@ -481,12 +487,12 @@ def analyze_profile(run: DiagnosticRun, profile: str, floor_db: float = DEFAULT_
     shelf = {
         # Regret against the whole catalog when the shelf is fixed at one code.
         "fixed_code_regret_db": {
-            str(int(code)): describe(_difference(oracle, best_fixed[:, k])) for k, code in enumerate(shelf_codes)
+            str(int(code)): describe(finite_difference(oracle, best_fixed[:, k])) for k, code in enumerate(shelf_codes)
         },
         # Mean, per loss level, of the best score per shelf code minus the shelf-off best.
         "best_by_code_vs_off_db": {
             loss: {
-                str(int(code)): _finite_mean(relative[np.array([level["loss"] == loss for level in run.levels]), k])
+                str(int(code)): finite_mean(relative[np.array([level["loss"] == loss for level in run.levels]), k])
                 for k, code in enumerate(shelf_codes)
             }
             for loss in losses
@@ -598,7 +604,7 @@ def compare_profile(run: DiagnosticRun, other: DiagnosticRun, profile: str, top:
     theirs = other.profiles[profile].scores
     # Only candidates valid in both runs can be compared.
     both = np.isfinite(mine) & np.isfinite(theirs)
-    delta = _difference(theirs, mine)
+    delta = finite_difference(theirs, mine)
 
     # Rank agreement per scenario, over all candidates and over this run's best `top`.
     rho_all, rho_top = [], []
@@ -613,8 +619,8 @@ def compare_profile(run: DiagnosticRun, other: DiagnosticRun, profile: str, top:
     best_mine, best_theirs = oracle_columns(mine), oracle_columns(theirs)
     rows = np.flatnonzero((best_mine >= 0) & (best_theirs >= 0))
     # What choosing the other run's best costs, measured in this run and in the other one.
-    regret_here = _difference(mine[rows, best_mine[rows]], mine[rows, best_theirs[rows]])
-    regret_there = _difference(theirs[rows, best_theirs[rows]], theirs[rows, best_mine[rows]])
+    regret_here = finite_difference(mine[rows, best_mine[rows]], mine[rows, best_theirs[rows]])
+    regret_there = finite_difference(theirs[rows, best_theirs[rows]], theirs[rows, best_mine[rows]])
 
     # The largest drops: the most negative differences. NaN cells sort last as +inf.
     order = np.argsort(np.where(np.isfinite(delta), delta, np.inf), axis=None)[:LARGEST_DROPS]
@@ -644,7 +650,7 @@ def compare_profile(run: DiagnosticRun, other: DiagnosticRun, profile: str, top:
         "regret_of_other_pick_db": describe(regret_here),
         "other_regret_of_this_pick_db": describe(regret_there),
         "mean_delta_by_shelf_code_db": {
-            str(int(code)): _finite_mean(delta[:, run.codes[:, 0] == code]) for code in np.unique(run.codes[:, 0])
+            str(int(code)): finite_mean(delta[:, run.codes[:, 0] == code]) for code in np.unique(run.codes[:, 0])
         },
         "largest_drops": drops,
     }
@@ -747,8 +753,9 @@ def render_markdown(analysis: dict) -> str:
         f"{run['scenarios']} scenarios, {run['candidates']} candidates, profiles {', '.join(names)}. "
         f"Reference candidate `{run['reference_id']}`. Analysis `{analysis['analysis_version']}`.",
         "",
-        "The gate, the coarse-to-fine search and the tables per loss are in the run's `report.md`. "
-        "This file adds the checks below, computed from `candidate_scores.csv` and `manifest.json`; "
+        "The run's own `report.md` has its headline results (for a Stage 1a run: the gate, the coarse-to-fine "
+        "search and the tables per loss). This file adds the checks below, computed from `candidate_scores.csv` "
+        "and `manifest.json`; "
         "nothing is measured again. Scores are the minimum eye SNR of the three PAM4 eyes.",
         "",
     ]
@@ -880,20 +887,24 @@ def render_markdown(analysis: dict) -> str:
             cells.append(" / ".join(str(counts[code]) for code in shelf_codes))
         lines.append(f"| {channel} | " + " | ".join(cells) + " |")
 
-    # 6) Catalog position.
-    control_codes = list(profiles[names[0]]["oracle_codes"]["low"])
+    # 6) Catalog position. Each control's codes, from the first to the last; the
+    #    controls can have different code ranges (the range probe extends the stages).
+    control_codes = {control: list(profiles[names[0]]["oracle_codes"][control]) for control in CONTROL_NAMES}
+    # Column titles such as "Low (0..4)", or "Low (-2..4)" in a range-probe run.
+    code_titles = [f"{control.capitalize()} ({present[0]}..{present[-1]})" for control, present in control_codes.items()]
     lines += [
         "",
         "## 6. Where the best candidates sit in the catalog",
         "",
-        "Shelf: code 0 is off and the last code is the deepest. Low, mid and high stages: code 0 has the lowest "
-        "zero and the most peaking, the last code the least.",
+        "Shelf: code 0 is off and the last code is the deepest. Low, mid and high stages: the first code has the "
+        "lowest zero and the most peaking, the last code the least. Codes below 0 exist only in a catalog-range "
+        "probe run (`ctle_v2_range_probe`).",
         "",
         "### Codes of the best candidates",
         "",
-        f"Number of scenarios with each code ({' / '.join(control_codes)}).",
+        "Number of scenarios with each code, from the first code of the control to the last.",
         "",
-        "| Profile | Shelf | Low | Mid | High | Distinct best candidates |",
+        "| Profile | " + " | ".join(code_titles) + " | Distinct best candidates |",
         "|---|---|---|---|---|---|",
     ]
     for name in names:
