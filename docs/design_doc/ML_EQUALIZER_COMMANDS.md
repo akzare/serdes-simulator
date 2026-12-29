@@ -339,8 +339,9 @@ refuses to overwrite one.
 ### Step 1: check the code
 
 ```powershell
-python -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_v2_diagnostic.py tests/test_eye.py -q
+python -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_v2_diagnostic.py tests/test_ctle_v2_analysis.py tests/test_eye.py -q
 python -m serdes_sim.ctle_v2_diagnostic --help
+python -m serdes_sim.ctle_v2_analysis --help
 ```
 
 ### Step 2: quick run (about 1 minute)
@@ -379,10 +380,32 @@ Test-Path .\data\ml_equalizer\v2-stage1a-diagnostic-nlms
 python -m serdes_sim.ctle_v2_diagnostic --trainer nlms --profiles P1,P3 --output data\ml_equalizer\v2-stage1a-diagnostic-nlms
 ```
 
+### Step 5: analyze the runs (a few seconds)
+
+`ctle_v2_analysis` reads a finished run (`candidate_scores.csv` and
+`manifest.json`) and measures nothing again. It adds the checks that
+`report.md` does not have: eye SNR levels, the gate without links that fail
+with any CTLE, the factors that drive headroom and shelf benefit, lookup
+policies with leave-one-out regret, the shelf fixed at one code, catalog-edge
+effects, the score landscape and measurement health. With `--compare` it also
+compares a second run of the same grid candidate by candidate (here NLMS
+against LS).
+
+```powershell
+python -m serdes_sim.ctle_v2_analysis data\ml_equalizer\v2-stage1a-diagnostic --compare data\ml_equalizer\v2-stage1a-diagnostic-nlms
+```
+
+Without the NLMS run, leave out `--compare` and its path. The command writes
+`analysis.md` (tables) and `analysis.json` (every number, plus one record per
+profile and scenario) into the run directory; `--output DIR` writes them
+elsewhere. Running it again replaces only these two files.
+`--operational-floor-db` (default 11) sets the eye SNR below which a scenario
+counts as a link that fails with any CTLE.
+
 ### In WSL
 
 ```bash
-python3 -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_v2_diagnostic.py tests/test_eye.py -q
+python3 -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_v2_diagnostic.py tests/test_ctle_v2_analysis.py tests/test_eye.py -q
 python3 -m serdes_sim.ctle_v2_diagnostic --quick
 if [ -e data/ml_equalizer/v2-stage1a-diagnostic ]; then
   echo "Output already exists; select a new output path."
@@ -391,6 +414,8 @@ else
 fi
 python3 -m serdes_sim.ctle_v2_diagnostic --trainer nlms --profiles P1,P3 \
   --output data/ml_equalizer/v2-stage1a-diagnostic-nlms
+python3 -m serdes_sim.ctle_v2_analysis data/ml_equalizer/v2-stage1a-diagnostic \
+  --compare data/ml_equalizer/v2-stage1a-diagnostic-nlms
 ```
 
 ### Outputs
@@ -411,4 +436,106 @@ Each run writes five files:
 The gate passes if at least one profile has a mean oracle headroom over
 `ctle-S0-L2-M2-H2` of at least 0.5 dB with the 625-candidate catalog. When
 Steps 3 and 4 are done, keep the output directories unchanged; they are the
-input for the Stage 1a analysis.
+input for the Stage 1a analysis. Step 5 adds `analysis.md` and
+`analysis.json` next to these files and changes nothing else.
+
+## V2 Stage 1a follow-up: catalog-range probe
+
+In the Stage 1a run the best candidate mostly sits at the strong-peaking edge
+of the low stage (code 0, the lowest zero), and for P1 and P4 the score drops
+by 0.2–0.33 dB one code inward from that edge. This probe asks whether more
+peaking than the catalog offers would help. Every stage (low, mid, high) gets
+two stronger codes, −1 and −2, below code 0: the stage's zero ladder continues
+downward with its average step, with the same poles. Codes 0–4 stay the v1
+settings and the shelf keeps its five codes. That gives 5 × 7 × 7 × 7 = 1,715
+candidates, measured for P1 and P4 on the 24 Stage 1a scenarios with the
+Stage 1a settings (least squares, 50,000 training and 50,000 measurement
+symbols).
+
+The range gain of a scenario is the best of the 1,715 candidates minus the
+best of the 625. The decision rule is fixed before the run: if the mean range
+gain with both extra codes is at least 0.2 dB for P1 or P4, Stage 1b widens
+the stages and keeps codes 0–4 identical to v1; otherwise the catalog stays
+and the limit is recorded. Run it after the Stage 1a main run (Step 3 above).
+
+### Step 1: check the code
+
+```powershell
+python -m pytest tests/test_ctle_v2_range_probe.py tests/test_ctle_v2_analysis.py -q
+python -m serdes_sim.ctle_v2_range_probe --help
+```
+
+### Step 2: quick run (about 1 minute)
+
+Two scenarios and 4,000-symbol streams. It only checks that the command runs
+end to end; do not use its numbers.
+
+```powershell
+Test-Path .\data\ml_equalizer\v2-catalog-range-probe-quick
+python -m serdes_sim.ctle_v2_range_probe --quick
+```
+
+### Step 3: main run (about 15–20 minutes on 8 cores)
+
+2 profiles × 24 scenarios × 1,715 candidates: 82,320 candidate evaluations,
+about 70 CPU-minutes. `--check-against` compares the 625 candidates the probe
+shares with the Stage 1a run. Their scores must be equal, which shows that
+the probe measured exactly what Stage 1a measured.
+
+```powershell
+Test-Path .\data\ml_equalizer\v2-catalog-range-probe
+python -m serdes_sim.ctle_v2_range_probe `
+  --output data\ml_equalizer\v2-catalog-range-probe `
+  --check-against data\ml_equalizer\v2-stage1a-diagnostic
+```
+
+It prints one line per profile and scenario (the best candidate and its gain
+over the 625 catalog), then the mean range gain per profile, the decision and
+the result of the consistency check. Results are written only at the end, so
+an interrupted run must be started again (into a new or deleted output
+directory).
+
+### Step 4 (optional): full analysis of the probe run (a few seconds)
+
+`ctle_v2_analysis` reads a probe run like a Stage 1a run. Its section 6 then
+shows the codes of the best candidates over −2..4 and the new catalog edges.
+
+```powershell
+python -m serdes_sim.ctle_v2_analysis data\ml_equalizer\v2-catalog-range-probe
+```
+
+Do not add `--compare` with the Stage 1a run: it needs the same catalog in
+both runs. The probe's `--check-against` does that comparison instead.
+
+### In WSL
+
+```bash
+python3 -m pytest tests/test_ctle_v2_range_probe.py tests/test_ctle_v2_analysis.py -q
+python3 -m serdes_sim.ctle_v2_range_probe --quick
+if [ -e data/ml_equalizer/v2-catalog-range-probe ]; then
+  echo "Output already exists; select a new output path."
+else
+  python3 -m serdes_sim.ctle_v2_range_probe --output data/ml_equalizer/v2-catalog-range-probe \
+    --check-against data/ml_equalizer/v2-stage1a-diagnostic
+fi
+python3 -m serdes_sim.ctle_v2_analysis data/ml_equalizer/v2-catalog-range-probe
+```
+
+### Outputs
+
+The probe writes four files:
+
+- `report.md`: the decision, the range gain per profile with one and two
+  extra codes, the gain when only one stage is extended, the gain per loss
+  level, the codes of the best candidates and the new edges, links near the
+  11 dB floor, and the consistency check. Read this first.
+- `probe_summary.json`: every number in the report, plus one record per
+  profile and scenario.
+- `candidate_scores.csv`: one row per profile, scenario and candidate (82,320
+  rows), with the Stage 1a columns.
+- `manifest.json`: the Stage 1a manifest fields plus a `probe` section with
+  the zeros and poles of every code, the threshold and the decision rule.
+
+Keep the output directory unchanged after the run; it is the input for the
+analysis. Step 4 adds `analysis.md` and `analysis.json` next to these files
+and changes nothing else.
