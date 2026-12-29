@@ -28,9 +28,13 @@ def lossy_channel_magnitude(freqs, loss_db: float, skin_fraction: float = 0.5, f
     if f_ref <= 0:
         raise ValueError("f_ref must be positive")
     f = np.asarray(freqs, dtype=float)
+    # Total loss at f_ref in nepers (natural-log units, so |H| = exp(-loss)).
     alpha = loss_db * _NEPER_PER_DB
+    # Skin-effect coefficient: a*sqrt(f_ref) is skin_fraction of the loss at f_ref.
     a = skin_fraction * alpha / np.sqrt(f_ref)
+    # Dielectric coefficient: b*f_ref is the rest of the loss at f_ref.
     b = (1.0 - skin_fraction) * alpha / f_ref
+    # Both terms are zero at f = 0, so the DC gain is 1.
     return np.exp(-(a * np.sqrt(f) + b * f))
 
 
@@ -46,19 +50,25 @@ def minimum_phase_impulse(magnitude, n_fft: int) -> np.ndarray:
         raise ValueError("n_fft must be an even integer >= 4")
     if mag.shape != (n_fft // 2 + 1,):
         raise ValueError("magnitude must have n_fft//2 + 1 points")
+    # log|H| below needs a strictly positive magnitude.
     if np.any(mag <= 0):
         raise ValueError("magnitude must be strictly positive")
+    # Real cepstrum: inverse FFT of log|H| (an even, real sequence).
     cepstrum = np.fft.irfft(np.log(mag), n=n_fft)
+    # Fold the cepstrum onto non-negative times: keep samples 0 and n/2, double 1 .. n/2-1,
+    # zero the negative-time half. A causal cepstrum gives a minimum-phase spectrum.
     folded = np.zeros(n_fft)
     folded[0] = cepstrum[0]
     folded[1 : n_fft // 2] = 2.0 * cepstrum[1 : n_fft // 2]
     folded[n_fft // 2] = cepstrum[n_fft // 2]
+    # FFT of the folded cepstrum = log of the minimum-phase H; exponentiate and go back to time.
     return np.fft.ifft(np.exp(np.fft.fft(folded))).real
 
 
 def lossy_channel_impulse(loss_db: float, samples_per_ui: int = 16, n_fft: int = 4096, skin_fraction: float = 0.5) -> np.ndarray:
     """Oversampled impulse response of the lossy channel (sample rate = samples_per_ui per UI)."""
     freqs = np.fft.rfftfreq(n_fft, d=1.0 / samples_per_ui)  # cycles per UI
+    # Loss magnitude on that grid, turned into a causal minimum-phase impulse response.
     return minimum_phase_impulse(lossy_channel_magnitude(freqs, loss_db, skin_fraction), n_fft)
 
 
@@ -70,6 +80,7 @@ def add_delayed_echo(
 ) -> np.ndarray:
     """Add a scaled, integer-UI delayed copy of a channel impulse response."""
     h = np.asarray(impulse, dtype=float)
+    # Validate: a finite 1-D impulse, an echo weaker than the direct path, positive integer sizes.
     if h.ndim != 1 or h.size == 0 or not np.isfinite(h).all():
         raise ValueError("impulse must be a non-empty finite 1-D array")
     if not np.isfinite(rho) or abs(rho) >= 1:
@@ -83,9 +94,13 @@ def add_delayed_echo(
     ):
         raise ValueError("samples_per_ui must be a positive integer")
 
+    # Echo delay in samples.
     delay_samples = int(delay_ui) * int(samples_per_ui)
+    # Longer output, so the delayed copy fits completely.
     result = np.zeros(h.size + delay_samples)
+    # Direct path.
     result[: h.size] += h
+    # Echo: the same response, scaled by rho and delayed.
     result[delay_samples:] += rho * h
     return result
 
@@ -99,13 +114,19 @@ def isi_ratio_vs_phase(impulse, samples_per_ui: int, n_pre: int = 2, n_post: int
     when this ratio is below 1/3 (see pda.worst_case_eye_height).
     """
     sps = int(samples_per_ui)
+    # Response to one UI-long rectangular symbol (the oversampled pulse).
     pulse = np.convolve(np.asarray(impulse, dtype=float), np.ones(sps))
+    # A phase without a usable main cursor keeps the ratio infinity.
     ratios = np.full(sps, np.inf)
     for phase in range(sps):
+        # One sample per UI at this phase.
         samples = pulse[phase::sps]
+        # Main cursor = sample with the largest magnitude.
         main = int(np.argmax(np.abs(samples)))
+        # Window [-n_pre, +n_post] around it, cut at the array ends.
         lo, hi = max(main - n_pre, 0), min(main + n_post + 1, samples.size)
         window = np.abs(samples[lo:hi])
+        # Sum of the other taps' magnitudes divided by the main cursor's magnitude.
         if window[main - lo] > 0:
             ratios[phase] = (window.sum() - window[main - lo]) / window[main - lo]
     return ratios
@@ -132,28 +153,40 @@ def ui_pulse_response(impulse, samples_per_ui: int, n_pre: int = 2, n_post: int 
     if n_pre < 0 or n_post < 0:
         raise ValueError("n_pre and n_post must be non-negative")
     h = np.asarray(impulse, dtype=float)
+    # Oversampled pulse: the impulse convolved with a one-UI rectangle of unit height.
     pulse = np.convolve(h, np.ones(sps))
+    # Sampling phase = offset inside the UI, 0 .. sps - 1.
     if isinstance(phase, str) and phase == "peak":
+        # Phase of the largest pulse sample.
         ph = int(np.argmax(pulse)) % sps
     elif isinstance(phase, str) and phase == "min_isi":
+        # Phase with the lowest ISI-to-main ratio.
         ph = int(np.argmin(isi_ratio_vs_phase(h, sps, n_pre, n_post)))
     elif isinstance(phase, (int, np.integer)) and not isinstance(phase, bool) and 0 <= phase < sps:
+        # Phase given directly.
         ph = int(phase)
     else:
         raise ValueError('phase must be "peak", "min_isi", or an integer in [0, samples_per_ui)')
+    # One sample per UI at that phase.
     samples = pulse[ph::sps]
+    # Main cursor = symbol-spaced sample with the largest magnitude.
     peak_ui = int(np.argmax(np.abs(samples)))
+    # Wanted window: n_pre precursors and n_post postcursors (it may run past the array ends).
     first = peak_ui - n_pre
     last = peak_ui + n_post + 1
     taps = np.zeros(n_pre + n_post + 1)
+    # Copy the part of the window that exists; the rest stays zero (padding).
     lo = max(first, 0)
     hi = min(last, samples.size)
     taps[lo - first : hi - first] = samples[lo:hi]
+    # Optionally scale so that the main cursor is 1.
     if normalize:
         taps = taps / taps[n_pre]
+    # The main cursor is always at index n_pre.
     return taps, n_pre
 
 
 def cascade(pulse_a, cursor_a: int, pulse_b, cursor_b: int):
     """Combine two linear stages (for example TX FIR and channel): (taps, cursor)."""
+    # Convolution combines the stages; their main-cursor offsets add.
     return np.convolve(pulse_a, pulse_b), int(cursor_a) + int(cursor_b)

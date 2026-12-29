@@ -12,13 +12,13 @@ from .signal import LEVELS
 
 @dataclass(frozen=True)
 class HistogramLtp:
-    per_eye_db: tuple[float, float, float] | None
-    minimum_eye_db: float | None
-    peak_counts: tuple[int, ...]
-    valley_counts: tuple[int, ...]
-    censored_eyes: tuple[bool, bool, bool]
-    valid: bool
-    invalid_reason: str | None = None
+    per_eye_db: tuple[float, float, float] | None  # LTP of the lower, middle and upper eye (None if invalid)
+    minimum_eye_db: float | None  # worst of the three eyes
+    peak_counts: tuple[int, ...]  # raw histogram counts at the level peaks
+    valley_counts: tuple[int, ...]  # lowest raw count between neighbouring peaks
+    censored_eyes: tuple[bool, bool, bool]  # True where the value reached the max_ltp_db cap
+    valid: bool  # False when no LTP could be measured
+    invalid_reason: str | None = None  # why the measurement is invalid
 
 
 def soft_level_stats(soft, tx_symbols):
@@ -32,8 +32,10 @@ def soft_level_stats(soft, tx_symbols):
         raise ValueError("soft and tx_symbols must have the same shape")
     means = np.empty(4)
     stds = np.empty(4)
+    # Statistics of the soft samples whose transmitted symbol index is i (0..3).
     for i in range(4):
         sel = soft[sym == i]
+        # A sample standard deviation (ddof=1) needs at least two samples.
         if sel.size < 2:
             raise ValueError(f"need at least 2 samples of level {int(LEVELS[i])}")
         means[i] = sel.mean()
@@ -46,6 +48,7 @@ def eye_heights(means, stds, n_sigma: float = 3.0) -> np.ndarray:
     n_sigma standard deviations on each side (negative means the eye is closed)."""
     means = np.asarray(means, dtype=float)
     stds = np.asarray(stds, dtype=float)
+    # For each eye: lower edge of the upper level minus upper edge of the lower level.
     return (means[1:] - n_sigma * stds[1:]) - (means[:-1] + n_sigma * stds[:-1])
 
 
@@ -53,6 +56,7 @@ def electrical_eye_snr_db(means, stds) -> np.ndarray:
     """Return the three adjacent-level electrical SNRs in dB."""
     means = np.asarray(means, dtype=float)
     stds = np.asarray(stds, dtype=float)
+    # Validate: four finite levels, strictly increasing means, non-negative spreads.
     if means.shape != (4,) or stds.shape != (4,):
         raise ValueError("means and stds must each contain four PAM4 levels")
     if not np.isfinite(means).all() or not np.isfinite(stds).all():
@@ -60,7 +64,9 @@ def electrical_eye_snr_db(means, stds) -> np.ndarray:
     if np.any(stds < 0) or np.any(np.diff(means) <= 0):
         raise ValueError("stds must be non-negative and means strictly increasing")
 
+    # Noise of each eye: the sum of the two neighbouring levels' variances.
     variance = stds[:-1] ** 2 + stds[1:] ** 2
+    # SNR = half the squared level gap over that variance (infinite when the noise is zero).
     snr = np.divide(
         0.5 * np.diff(means) ** 2,
         variance,
@@ -246,6 +252,7 @@ def oversampled_pulse(impulse, samples_per_ui: int) -> np.ndarray:
     sps = int(samples_per_ui)
     if sps < 1:
         raise ValueError("samples_per_ui must be >= 1")
+    # Response to one unit-height symbol that lasts one UI (sps samples).
     return np.convolve(np.asarray(impulse, dtype=float), np.ones(sps))
 
 
@@ -254,6 +261,7 @@ def symbol_spaced_to_oversampled(taps, samples_per_ui: int) -> np.ndarray:
     FFE to an oversampled pulse response with np.convolve."""
     sps = int(samples_per_ui)
     taps = np.asarray(taps, dtype=float)
+    # One tap every sps samples, zeros in between.
     up = np.zeros((taps.size - 1) * sps + 1)
     up[::sps] = taps
     return up
@@ -270,16 +278,23 @@ def eye_traces(levels, pulse_os, samples_per_ui: int, n_ui: int = 2, skip: int =
     sps = int(samples_per_ui)
     lv = np.asarray(levels, dtype=float)
     pulse = np.asarray(pulse_os, dtype=float)
+    # Impulse train: each symbol's level at the first sample of its UI.
     up = np.zeros(lv.size * sps)
     up[::sps] = lv
+    # Linear channel: the impulse train convolved with the pulse, cut to its length.
     wave = np.convolve(up, pulse)[: up.size]
+    # Optional white noise on every sample (a fixed seed if no generator is given).
     if noise_sigma > 0:
         rng = rng if rng is not None else np.random.default_rng(0)
         wave = wave + rng.normal(0.0, noise_sigma, wave.size)
+    # Offset of the sampling instant inside each symbol's pulse: the pulse peak.
     peak = int(np.argmax(np.abs(pulse)))
     window = n_ui * sps
     half = window // 2
+    # Symbols kept (skip at both ends) and the start of the window centred on each one.
     m = np.arange(skip, lv.size - skip)
     starts = m * sps + peak - half
+    # Keep only windows that lie completely inside the waveform.
     ok = (starts >= 0) & (starts + window <= wave.size)
+    # One row per symbol: wave[start], wave[start + 1], ..., wave[start + window - 1].
     return wave[starts[ok][:, None] + np.arange(window)[None, :]]

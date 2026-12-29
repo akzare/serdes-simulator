@@ -21,12 +21,16 @@ from .ctle_benchmark import (
 )
 from .ctle_cascade import ThreeStageCtle, three_stage_ctle_catalog
 
+# Identifiers written into every manifest, so saved data can be matched to its code.
 BENCHMARK_ID = "ml-equalizer-3stage-sim-v1"
 DATASET_VERSION = "phase2-v1"
 PHASE5_DATASET_VERSION = "phase5-v1"
+# Channel families as (loss in dB at Nyquist, skin fraction), split by family so that
+# validation and test channels are never seen in training.
 TRAIN_FAMILIES = ((12.0, 0.35), (12.0, 0.65), (16.0, 0.50), (20.0, 0.35), (20.0, 0.65))
 VALIDATION_FAMILIES = ((12.0, 0.50), (20.0, 0.50))
 TEST_FAMILIES = ((16.0, 0.35), (16.0, 0.65))
+# Phase 5 adds more losses (all with skin fraction 0.50) to train and validation.
 PHASE5_TRAIN_FAMILIES = (
     (10.0, 0.50),
     (14.0, 0.50),
@@ -39,6 +43,8 @@ PHASE5_VALIDATION_FAMILIES = (
     (19.0, 0.50),
     (21.0, 0.50),
 )
+# Phase 4 generalization test: losses inside (interpolation) and outside (out of range)
+# the Phase 2 training range, each with both skin fractions.
 PHASE4_TEST_LOSS_DB = (10.0, 14.0, 18.0, 22.0)
 PHASE4_TEST_INTERPOLATION_LOSS_DB = (14.0, 18.0)
 PHASE4_TEST_OUT_OF_RANGE_LOSS_DB = (10.0, 22.0)
@@ -48,6 +54,7 @@ PHASE4_TEST_FAMILIES = tuple(
     for loss_db in PHASE4_TEST_LOSS_DB
     for skin_fraction in PHASE4_TEST_SKIN_FRACTIONS
 )
+# Phase 5 test: fresh losses (8, 11, 21, 24 dB), each with both skin fractions.
 PHASE5_TEST_INTERPOLATION_LOSS_DB = (11.0, 21.0)
 PHASE5_TEST_OUT_OF_RANGE_LOSS_DB = (8.0, 24.0)
 PHASE5_TEST_LOSS_DB = (
@@ -60,9 +67,11 @@ PHASE5_TEST_FAMILIES = tuple(
     for loss_db in PHASE5_TEST_LOSS_DB
     for skin_fraction in (0.35, 0.65)
 )
+# Every family is run at each noise level with each root seed.
 NOISE_SIGMAS = (0.05, 0.10, 0.15)
 ROOT_SEEDS = (1, 2, 3)
 
+# Model inputs: the 16 reference pulse taps (3 pre, cursor, 12 post) ...
 REFERENCE_PULSE_FEATURES = (
     "feature_reference_pulse_pre_3",
     "feature_reference_pulse_pre_2",
@@ -70,6 +79,7 @@ REFERENCE_PULSE_FEATURES = (
     "feature_reference_pulse_cursor",
     *(f"feature_reference_pulse_post_{index}" for index in range(1, 13)),
 )
+# ... plus the fit residual and the candidate's three normalized CTLE controls.
 MODEL_FEATURE_COLUMNS = (
     *REFERENCE_PULSE_FEATURES,
     "feature_reference_fit_residual_rms",
@@ -78,6 +88,9 @@ MODEL_FEATURE_COLUMNS = (
     "feature_ctle_u_high",
 )
 
+# Columns of candidate_labels.csv (one row per scenario and candidate). Prefixes:
+# meta_ = bookkeeping (never a model input), feature_ = model input, target_ = label,
+# diagnostic_ = extra measurements for analysis.
 CANDIDATE_FIELDS = (
     "meta_scenario_id",
     "meta_split",
@@ -105,6 +118,8 @@ CANDIDATE_FIELDS = (
     "diagnostic_ltp_censored_eyes",
 )
 
+# Columns of scenario_baselines.csv (one row per scenario): the catalog optimum, the
+# conventional coarse-to-fine result, and what each search costs.
 BASELINE_FIELDS = (
     "meta_scenario_id",
     "meta_split",
@@ -131,8 +146,8 @@ BASELINE_FIELDS = (
 
 @dataclass(frozen=True)
 class Phase2Scenario:
-    scenario_id: str
-    split: str
+    scenario_id: str  # readable unique name, e.g. loss-12-skin-035-noise-05-seed-1
+    split: str  # "train", "validation" or "test"
     scenario: CtleScenario
 
 
@@ -140,7 +155,7 @@ class Phase2Scenario:
 class Phase2DatasetSummary:
     output_dir: Path
     scenario_count: int
-    candidate_label_count: int
+    candidate_label_count: int  # rows written to candidate_labels.csv
     train_scenarios: int
     validation_scenarios: int
 
@@ -185,10 +200,12 @@ def _scenarios_for(
     families: tuple[tuple[float, float], ...],
 ) -> list[Phase2Scenario]:
     scenarios = []
+    # Every family x noise level x root seed.
     for loss_db, skin_fraction in families:
         for noise_sigma in NOISE_SIGMAS:
             for seed in ROOT_SEEDS:
                 scenario = CtleScenario(loss_db, skin_fraction, noise_sigma, seed)
+                # Readable ID, e.g. loss-12-skin-035-noise-05-seed-1.
                 scenario_id = (
                     f"loss-{int(loss_db):02d}-skin-{int(round(skin_fraction * 100)):03d}"
                     f"-noise-{int(round(noise_sigma * 100)):02d}-seed-{seed}"
@@ -205,6 +222,7 @@ def generate_phase2_dataset(
     dataset_version: str = DATASET_VERSION,
 ) -> Phase2DatasetSummary:
     """Generate exhaustive versioned train/validation labels and baselines."""
+    # Never overwrite saved data.
     target_dir = Path(output_dir)
     if target_dir.exists():
         raise FileExistsError(f"output directory already exists: {target_dir}")
@@ -212,11 +230,13 @@ def generate_phase2_dataset(
     evaluator = evaluator or CtleCandidateEvaluator()
     if dataset_version not in (DATASET_VERSION, PHASE5_DATASET_VERSION):
         raise ValueError(f"unsupported dataset version: {dataset_version}")
+    # The frozen scenario list of this dataset version.
     frozen_assignments = frozenset(
         phase2_scenarios()
         if dataset_version == DATASET_VERSION
         else phase5_scenarios()
     )
+    # Scenarios to generate: all frozen ones, or a given subset of them.
     assignments = tuple(
         (
             phase2_scenarios()
@@ -226,6 +246,8 @@ def generate_phase2_dataset(
         if scenarios is None
         else scenarios
     )
+    # Leakage guards: only train/validation rows, only frozen scenarios, unique IDs,
+    # and no Phase 4 test scenario inside Phase 5 development data.
     if not assignments:
         raise ValueError("at least one train or validation scenario is required")
     if any(item.split not in ("train", "validation") for item in assignments):
@@ -253,12 +275,14 @@ def generate_phase2_dataset(
     for index, assignment in enumerate(assignments, start=1):
         if progress is not None:
             progress(index, len(assignments), assignment)
+        # Draw the scenario's streams and measure its reference features (17 numbers).
         prepared = evaluator.prepare(assignment.scenario)
         reference_features = prepared.features.as_array()
         if reference_features.shape != (17,) or not np.isfinite(reference_features).all():
             raise ValueError(f"{assignment.scenario_id}: reference features are invalid")
 
         scenario_metadata = _scenario_parameters(assignment)
+        # Feature column name -> value.
         feature_values = {
             name: float(value)
             for name, value in zip(
@@ -266,6 +290,7 @@ def generate_phase2_dataset(
                 reference_features,
             )
         }
+        # Conventional baseline first, then the rest of the catalog (no candidate twice).
         coarse = coarse_to_fine_search(
             lambda candidate: evaluator.evaluate(prepared, candidate),
             catalog,
@@ -275,6 +300,7 @@ def generate_phase2_dataset(
             if candidate.candidate_id not in evaluations:
                 evaluations[candidate.candidate_id] = evaluator.evaluate(prepared, candidate)
 
+        # Catalog optimum: best valid candidate (ties broken by the smaller ID).
         valid_evaluations = [result for result in evaluations.values() if result.valid]
         if not valid_evaluations:
             raise ValueError(f"{assignment.scenario_id}: no valid catalog candidates")
@@ -283,6 +309,7 @@ def generate_phase2_dataset(
             key=lambda result: (-result.minimum_eye_snr_db, result.candidate_id),
         )
 
+        # One label row per candidate, in catalog order.
         for candidate in catalog:
             result = evaluations[candidate.candidate_id]
             candidate_rows.append(
@@ -294,10 +321,12 @@ def generate_phase2_dataset(
                 )
             )
 
+        # How much the coarse-to-fine search misses the optimum by (it can never beat it).
         gap = catalog_best.minimum_eye_snr_db - coarse.best.minimum_eye_snr_db
         if gap < -1e-10:
             raise RuntimeError(f"{assignment.scenario_id}: coarse result exceeds catalog optimum")
 
+        # One baseline row per scenario, with the symbol cost of each search.
         baseline_rows.append(
             {
                 **scenario_metadata,
@@ -321,6 +350,7 @@ def generate_phase2_dataset(
                 * config.measurement_symbols,
             }
         )
+        # Seed metadata of every stream, for the manifest.
         scenario_manifest.append(
             {
                 **scenario_metadata,
@@ -337,6 +367,7 @@ def generate_phase2_dataset(
             }
         )
 
+    # Write everything only after all scenarios succeeded.
     manifest = _manifest(
         assignments,
         scenario_manifest,
@@ -355,6 +386,7 @@ def generate_phase2_dataset(
 
 
 def _scenario_parameters(assignment: Phase2Scenario) -> dict[str, object]:
+    # The meta_ columns shared by both CSV files.
     scenario = assignment.scenario
     return {
         "meta_scenario_id": assignment.scenario_id,
@@ -372,6 +404,7 @@ def _candidate_row(
     result: CandidateEvaluation,
     reference_features: dict[str, float],
 ) -> dict[str, object]:
+    # Metadata, features, the label (empty for an invalid candidate) and diagnostics.
     row: dict[str, object] = {
         **_scenario_parameters(assignment),
         "meta_candidate_id": candidate.candidate_id,
@@ -389,6 +422,7 @@ def _candidate_row(
         "diagnostic_eye_snr_2_db": _optional_number(result.per_eye_snr_db[2]),
         "diagnostic_training_mse": _optional_number(result.training_mse),
     }
+    # LTP diagnostics (empty strings when no LTP was measured); lists are stored as JSON text.
     ltp = result.ltp
     row.update(
         {
@@ -423,10 +457,12 @@ def _candidate_row(
 
 
 def _optional_number(value: float | None) -> float | str:
+    # Finite numbers as float; None, NaN and infinity become an empty CSV cell.
     return float(value) if value is not None and np.isfinite(value) else ""
 
 
 def _tuple_number(values: tuple[float, ...] | None, index: int) -> float | str:
+    # One element of an optional tuple, or an empty cell if it does not exist.
     if values is None or index >= len(values):
         return ""
     return _optional_number(values[index])
@@ -439,6 +475,7 @@ def _manifest(
     catalog: tuple[ThreeStageCtle, ...],
     dataset_version: str,
 ) -> dict[str, object]:
+    # Record which families went to which split, and that no test rows were generated.
     if dataset_version == DATASET_VERSION:
         split_policy = {
             "train_families": [list(family) for family in TRAIN_FAMILIES],
@@ -447,6 +484,7 @@ def _manifest(
             "test_rows_generated": False,
         }
     else:
+        # Phase 5: list the families actually present in each split.
         split_policy = {
             "train_families": [
                 list(family)
@@ -473,6 +511,7 @@ def _manifest(
             "test_rows_generated": False,
             "phase4_holdout_reused": False,
         }
+    # Versions, sizes, column roles, seeds and evaluator settings: enough to reproduce the data.
     return {
         "dataset_version": dataset_version,
         "benchmark_id": BENCHMARK_ID,
@@ -503,6 +542,7 @@ def _write_dataset(
     baseline_rows: list[dict[str, object]],
     manifest: dict[str, object],
 ) -> None:
+    # exist_ok=False and open mode "x" refuse to overwrite anything.
     output_dir.mkdir(parents=True, exist_ok=False)
     with (output_dir / "candidate_labels.csv").open(
         "x", encoding="utf-8", newline=""
@@ -522,6 +562,7 @@ def _write_dataset(
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Command line: python -m serdes_sim.ctle_dataset [--dataset-version ...] [--output ...]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--dataset-version",
@@ -536,6 +577,7 @@ def main(argv: list[str] | None = None) -> int:
         help="new output directory (must not already exist)",
     )
     args = parser.parse_args(argv)
+    # Default output folder of each dataset version.
     output_dir = args.output or Path(
         "data/ml_equalizer/phase2-v1"
         if args.dataset_version == DATASET_VERSION
@@ -543,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     def report_progress(index: int, total: int, assignment: Phase2Scenario) -> None:
+        # One line per scenario, printed immediately.
         print(f"[{index}/{total}] {assignment.split}: {assignment.scenario_id}", flush=True)
 
     summary = generate_phase2_dataset(

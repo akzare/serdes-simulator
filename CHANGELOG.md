@@ -10,6 +10,7 @@
 
 **Documentation**
 - `ML_EQUALIZER_V2_PLAN.md` (revision 3), `ML_EQUALIZER_V1_AUDIT.md`, `PAM4_SERDES_REFERENCE_NOTES.md` and the V2 benchmark definition `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`; Stage 1a commands in `ML_EQUALIZER_COMMANDS.md`.
+- Line-by-line inline comments in every module of `src/serdes_sim/`. Only comments were added: the code and docstrings are unchanged (each file's syntax tree is identical to the previous version).
 
 ## 0.2.0
 

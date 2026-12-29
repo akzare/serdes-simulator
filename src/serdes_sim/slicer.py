@@ -31,7 +31,9 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.signal import lfilter
 
+# Nominal PAM4 levels of the symbol indices 0..3.
 DEFAULT_LEVELS = (-3.0, -1.0, 1.0, 3.0)
+# Threshold rules accepted by adaptive_slicer (see the module docstring).
 RULES = ("midpoint", "equal_q", "legacy")
 
 
@@ -44,6 +46,7 @@ class SlicerResult:
 
 
 def _threshold_from_stats(means, sigmas, rule: str):
+    # One threshold between each pair of neighbouring levels (0|1, 1|2, 2|3).
     out = [0.0, 0.0, 0.0]
     for j in range(3):
         m0, m1, s0, s1 = means[j], means[j + 1], sigmas[j], sigmas[j + 1]
@@ -51,9 +54,11 @@ def _threshold_from_stats(means, sigmas, rule: str):
         if rule == "midpoint":
             out[j] = mid
         elif rule == "equal_q":
+            # Same number of standard deviations from both levels (the midpoint if both spreads are ~0).
             total = s0 + s1
             out[j] = mid if total < 1e-12 else (m0 * s1 + m1 * s0) / total
         else:  # legacy
+            # The old notebooks' correction added to the midpoint (none when the two means coincide).
             gap = m1 - m0
             out[j] = mid + ((s1 - s0) ** 2 / (2.0 * gap) if abs(gap) > 1e-12 else 0.0)
     return out
@@ -85,6 +90,7 @@ def adaptive_slicer(
     a slowly changing gain, offset or noise, not to acquire from scratch.
     """
     x = np.asarray(x, dtype=float)
+    # Validate the inputs.
     if x.ndim != 1:
         raise ValueError("x must be one-dimensional")
     if rule not in RULES:
@@ -96,22 +102,31 @@ def adaptive_slicer(
     if thr0.shape != (3,) or lev0.shape != (4,):
         raise ValueError("initial_thresholds needs 3 values and initial_levels 4 values")
     n = x.size
+    # Starting spread of every level: the given value, or the standard deviation of x (1.0 for one sample).
     sigma0 = float(initial_sigma) if initial_sigma is not None else (float(np.std(x)) if n > 1 else 1.0)
+    # Running estimates: the four level means, their spreads and the three thresholds.
     means = [float(v) for v in lev0]
     sigmas = [sigma0] * 4
     thr = [float(v) for v in thr0]
     decisions = np.empty(n, dtype=np.uint8)
+    # Thresholds after each sample and, if asked for, the level estimates.
     history = np.empty((n, 3))
     lev_hist = np.empty((n, 4)) if track_estimates else None
     sig_hist = np.empty((n, 4)) if track_estimates else None
+    # Weight of the old estimate in the exponential average.
     beta = 1.0 - alpha
     for i in range(n):
         v = float(x[i])
+        # Slice with the thresholds from the previous step.
         k = 0 if v < thr[0] else 1 if v < thr[1] else 2 if v < thr[2] else 3
         decisions[i] = k
+        # Move the decided level's mean towards the sample ...
         means[k] = alpha * v + beta * means[k]
+        # ... and update its spread: an exponential average of the squared residual
+        # (from the updated mean), kept as an rms value.
         residual = v - means[k]
         sigmas[k] = (alpha * residual * residual + beta * sigmas[k] * sigmas[k]) ** 0.5
+        # New thresholds from the updated statistics.
         thr = _threshold_from_stats(means, sigmas, rule)
         history[i] = thr
         if track_estimates:
@@ -139,20 +154,28 @@ def windowed_thresholds(x, window: int = 20, alpha: float = 0.3) -> np.ndarray:
     if not 0.0 < alpha <= 1.0:
         raise ValueError("alpha must satisfy 0 < alpha <= 1")
     n = x.size
+    # Global mean and standard deviation (start values and fallback).
     mu_g, sigma_g = float(x.mean()), float(x.std())
+    # Work on centered data so the running sums stay numerically accurate.
     centered = x - mu_g
+    # Prefix sums of x and x**2: the sum over a window is a difference of two prefix sums.
     c1 = np.concatenate([[0.0], np.cumsum(centered)])
     c2 = np.concatenate([[0.0], np.cumsum(centered**2)])
     i = np.arange(n)
+    # Window of sample i: x[start .. i].
     start = np.maximum(0, i - window)
     size = (i - start + 1).astype(float)
+    # Window mean and population variance (clipped at 0 against rounding).
     mean = (c1[i + 1] - c1[start]) / size
     var = np.maximum((c2[i + 1] - c2[start]) / size - mean**2, 0.0)
+    # Undo the centering.
     mu = mean + mu_g
     sigma = np.sqrt(var)
+    # A one-point window has no spread: use the global statistics.
     single = size < 2
     mu[single], sigma[single] = mu_g, sigma_g
     out = np.empty((n, 3))
+    # Smooth each threshold u with y[i] = alpha * u[i] + (1 - alpha) * y[i - 1], started at y0.
     for col, (u, y0) in enumerate(((mu - sigma, mu_g - sigma_g), (mu, mu_g), (mu + sigma, mu_g + sigma_g))):
         out[:, col] = lfilter([alpha], [1.0, -(1.0 - alpha)], u, zi=[(1.0 - alpha) * y0])[0]
     return out
@@ -162,6 +185,7 @@ def windowed_thresholds(x, window: int = 20, alpha: float = 0.3) -> np.ndarray:
 
 
 def _thresholds_from_levels(levels):
+    # Midpoints between neighbouring levels.
     return np.array([(levels[i] + levels[i + 1]) / 2.0 for i in range(3)])
 
 
@@ -175,13 +199,17 @@ def estimate_levels_top_bins(samples, num_bins: int = 180, min_prob: float = 1e-
     """
     x = np.asarray(samples, dtype=float)
     default = np.asarray(default_levels, dtype=float)
+    # Too few samples for a histogram: use the defaults.
     if x.size < 100:
         return default.copy(), _thresholds_from_levels(default)
     hist, edges = np.histogram(x, bins=num_bins)
     centers = 0.5 * (edges[:-1] + edges[1:])
+    # Fewer than four well-filled bins: use the defaults.
     if (hist / float(hist.sum()) > min_prob).sum() < 4:
         return default.copy(), _thresholds_from_levels(default)
+    # Indices of the four tallest bins (in no particular order) ...
     peak = np.argpartition(hist, -4)[-4:]
+    # ... and their centres, sorted from low to high.
     levels = centers[peak[np.argsort(centers[peak])]]
     return levels, _thresholds_from_levels(levels)
 
@@ -198,17 +226,22 @@ def estimate_levels_peaks(samples, num_bins: int = 180, smooth: int = 5, default
     default = np.asarray(default_levels, dtype=float)
     if x.size < 100:
         return default.copy(), _thresholds_from_levels(default)
+    # Histogram over the central 99% of the samples, so outliers do not stretch the bins.
     lo, hi = np.percentile(x, [0.5, 99.5])
     hist, edges = np.histogram(x, bins=num_bins, range=(lo, hi))
     centers = 0.5 * (edges[:-1] + edges[1:])
+    # Moving-average smoothing of the histogram over `smooth` bins.
     kernel = np.ones(max(int(smooth), 1)) / max(int(smooth), 1)
     work = np.convolve(hist.astype(float), kernel, mode="same")
     guard = max(int(round(num_bins / 10)), 2)  # no two peaks closer than a tenth of the span
     picks = []
+    # Take the highest bin four times, blanking out its neighbourhood after each pick.
     for _ in range(4):
         k = int(np.argmax(work))
         picks.append(k)
         work[max(k - guard, 0) : k + guard + 1] = -1.0
+    # Refine each peak to the mean of the samples within half a guard width of it
+    # (the bin centre if no sample is that close).
     half = 0.5 * guard * (edges[1] - edges[0])
     levels = []
     for k in sorted(picks):
@@ -229,10 +262,14 @@ def estimate_levels_kmeans(samples, iterations: int = 100, default_levels=DEFAUL
     default = np.asarray(default_levels, dtype=float)
     if x.size < 100:
         return default.copy(), _thresholds_from_levels(default)
+    # Start at the quantiles where four equiprobable lobes would have their centres.
     levels = np.quantile(x, [0.125, 0.375, 0.625, 0.875])
     for _ in range(iterations):
+        # Assign every sample to its nearest level.
         assign = np.abs(x[:, None] - levels[None, :]).argmin(axis=1)
+        # New level = mean of its samples (unchanged if it has none).
         new = np.array([x[assign == k].mean() if np.any(assign == k) else levels[k] for k in range(4)])
+        # Stop when no level moves.
         if np.allclose(new, levels, atol=1e-12):
             break
         levels = new
@@ -247,7 +284,9 @@ def soft_slice(samples, thresholds, levels):
     lev = np.asarray(levels, dtype=float)
     if thr.shape != (3,) or lev.shape != (4,):
         raise ValueError("thresholds needs 3 values and levels 4 values")
+    # Symbol index = number of thresholds at or below the sample.
     decisions = np.digitize(x, thr).astype(np.uint8)
+    # Level of each decision, and each sample's error against it.
     decided = lev[decisions]
     return decisions, x - decided, decided
 
@@ -259,7 +298,9 @@ def fine_tune_levels(samples, thresholds, levels):
     notebook's ``fine_tune`` step).
     """
     decisions, err, _ = soft_slice(samples, thresholds, levels)
+    # Mean error of the samples decided as each level (0 if there are none).
     shift = np.array([err[decisions == k].mean() if np.any(decisions == k) else 0.0 for k in range(4)])
+    # Move the levels by that bias, then recompute midpoint thresholds.
     new_levels = np.asarray(levels, dtype=float) + shift
     return new_levels, _thresholds_from_levels(new_levels)
 
@@ -272,4 +313,5 @@ def slicer_snr_db(decided, err) -> float:
     """
     decided = np.asarray(decided, dtype=float)
     err = np.asarray(err, dtype=float)
+    # rms(decided) / rms(error) in dB; the tiny constant avoids a division by zero.
     return float(20.0 * np.log10(np.sqrt(np.mean(decided**2)) / (np.sqrt(np.mean(err**2)) + 1e-30)))
