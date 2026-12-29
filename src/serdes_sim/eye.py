@@ -76,11 +76,23 @@ def histogram_ltp(
     value_range: tuple[float, float] = (-32.0, 32.0),
     smooth_bins: int = 5,
     max_ltp_db: float = 60.0,
+    peak_rule: str = "minimum",
 ) -> HistogramLtp:
     """Measure fixed-range per-eye peak/valley occupancy ratios.
 
+    For each eye i (between PAM4 levels i and i+1) the ratio is P / V_i, where
+    V_i is the lowest histogram count between the two level peaks and P is:
+
+    * peak_rule="minimum" (default, the v1 benchmark rule): the smaller of the
+      two peak counts;
+    * peak_rule="average": their average, (P_i + P_(i+1)) / 2, which is the
+      CMIS 5.3 section 7.1.4.2 definition LTP_i = (P_(i+1) + P_i) / (2 V_i).
+
     This simulator-specific metric is not a CMIS compliance measurement.
     """
+    # The v2 benchmark uses "average"; v1 keeps "minimum" so its data stay reproducible.
+    if peak_rule not in ("minimum", "average"):
+        raise ValueError('peak_rule must be "minimum" or "average"')
     samples = np.asarray(samples, dtype=float)
     if samples.ndim != 1:
         raise ValueError("samples must be one-dimensional")
@@ -101,6 +113,7 @@ def histogram_ltp(
     if not np.isfinite(max_ltp_db) or max_ltp_db <= 0:
         raise ValueError("max_ltp_db must be finite and positive")
 
+    # Reject inputs the fixed-range histogram cannot represent; never clip them.
     if samples.size < 4:
         reason = "too few samples to estimate histogram peaks"
     elif not np.isfinite(samples).all():
@@ -112,21 +125,25 @@ def histogram_ltp(
     if reason:
         return HistogramLtp(None, None, (), (), (False, False, False), False, reason)
 
+    # Raw histogram with fixed bins: counts[k] is the number of samples in bin k.
     counts, _ = np.histogram(
         samples,
         bins=int(num_bins),
         range=(float(limits[0]), float(limits[1])),
     )
+    # Moving-average copy, used only to locate peaks (raw counts give the ratios).
     smoothed = np.convolve(
         counts.astype(float),
         np.ones(smooth_bins, dtype=float) / smooth_bins,
         mode="same",
     )
+    # Candidate level peaks: at least 4 bins apart and with a minimum prominence.
     peaks, _ = find_peaks(
         smoothed,
         distance=4,
         prominence=max(float(smoothed.max()) * 0.01, 0.5),
     )
+    # Peak and valley counts as observed, reported even when LTP is invalid.
     ordered_peaks = np.sort(peaks)
     observed_peak_counts = tuple(int(counts[index]) for index in ordered_peaks)
     observed_valley_counts = tuple(
@@ -134,6 +151,7 @@ def histogram_ltp(
         for left, right in zip(ordered_peaks[:-1], ordered_peaks[1:])
         if right - left > 1
     )
+    # PAM4 needs four level peaks.
     if peaks.size < 4:
         return HistogramLtp(
             None,
@@ -145,8 +163,11 @@ def histogram_ltp(
             "fewer than four distinct histogram peaks",
         )
 
+    # Keep the four strongest peaks, in voltage order.
     ranked = sorted(peaks, key=lambda index: (-smoothed[index], index))
     selected = np.sort(ranked[:4])
+    # A fifth peak at least half as tall as the weakest kept one makes the
+    # level assignment ambiguous.
     weakest_peak = min(smoothed[index] for index in selected)
     if any(smoothed[index] >= 0.5 * weakest_peak for index in ranked[4:]):
         return HistogramLtp(
@@ -158,6 +179,7 @@ def histogram_ltp(
             False,
             "additional histogram peaks make the level assignment ambiguous",
         )
+    # Neighboring level peaks closer than 4 bins cannot be told apart.
     if np.min(np.diff(selected)) < 4:
         return HistogramLtp(
             None,
@@ -169,7 +191,9 @@ def histogram_ltp(
             "adjacent histogram peaks are too close to distinguish",
         )
 
+    # Raw counts at the four selected peak bins.
     peak_counts = tuple(int(counts[index]) for index in selected)
+    # A smoothed peak over an empty raw bin is not a real level.
     if any(count == 0 for count in peak_counts):
         return HistogramLtp(
             None,
@@ -181,6 +205,7 @@ def histogram_ltp(
             "a selected histogram peak has no raw-bin samples",
         )
 
+    # Valley count of each eye: the lowest raw count strictly between two peaks.
     valley_counts = tuple(
         int(np.min(counts[left + 1 : right]))
         for left, right in zip(selected[:-1], selected[1:])
@@ -188,12 +213,20 @@ def histogram_ltp(
     eye_values = []
     censored = []
     for index, valley_count in enumerate(valley_counts):
-        peak_count = min(peak_counts[index], peak_counts[index + 1])
+        # Peak height of this eye, by the chosen rule.
+        if peak_rule == "average":
+            # CMIS: (P_i + P_(i+1)) / 2.
+            peak_count = 0.5 * (peak_counts[index] + peak_counts[index + 1])
+        else:
+            # v1 rule: the smaller of the two neighboring peaks.
+            peak_count = min(peak_counts[index], peak_counts[index + 1])
+        # An empty valley gives an unbounded ratio; report it as the cap.
         value = (
             max_ltp_db
             if valley_count == 0
             else 10.0 * np.log10(peak_count / valley_count)
         )
+        # Cap every value, and flag capped or empty-valley eyes as censored.
         eye_values.append(min(float(value), max_ltp_db))
         censored.append(valley_count == 0 or value >= max_ltp_db)
 

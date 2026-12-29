@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**ML equalizer V2, Stage 1a: benchmark profile `ml-equalizer-3stage-sim-v2`** (the V1 benchmark, its code and its Phase 2–5 data stay unchanged)
+- `ctle_cascade_v2`: 625-candidate catalog (a low-frequency shelf stage, 0–6 dB, in front of the unchanged V1 stages; shelf code 0 is exactly V1), a 4th-order Bessel–Thomson AFE, and analog responses applied on an FFT grid for both signal and noise.
+- `ctle_benchmark_v2`: receiver profiles P1–P4 (three FFE lengths and an FFE + 4-tap DFE), Mueller–Müller and bang-bang clock-recovery proxies at 1/64 UI, NEXT/FEXT crosstalk that passes through the victim's CTLE, noise added after the CTLE, a 200-UI pulse window, CMIS-style LTP, an exact fast DFE, a least-squares trainer, and an N-control coarse-to-fine search.
+- `ctle_v2_diagnostic`: the Stage 1a command; measures every profile over a declared 24-scenario grid with 125 and 625 candidates and reports oracle headroom, best-constant regret, near ties, coarse-to-fine regret, shelf benefit and the Stage 1 gate.
+- `eye.histogram_ltp`: new `peak_rule="average"` for the CMIS LTP definition; the default `"minimum"` keeps V1 results unchanged.
+
+**Documentation**
+- `ML_EQUALIZER_V2_PLAN.md` (revision 3), `ML_EQUALIZER_V1_AUDIT.md`, `PAM4_SERDES_REFERENCE_NOTES.md` and the V2 benchmark definition `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`; Stage 1a commands in `ML_EQUALIZER_COMMANDS.md`.
+
 ## 0.2.0
 
 **New modules (behavior migrated from the original `serdes_model_sim.ipynb`; package implementations are separate)**
