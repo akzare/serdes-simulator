@@ -6,6 +6,7 @@
 - `ctle_cascade_v2`: 625-candidate catalog (a low-frequency shelf stage, 0–6 dB, in front of the unchanged V1 stages; shelf code 0 is exactly V1), a 4th-order Bessel–Thomson AFE, and analog responses applied on an FFT grid for both signal and noise.
 - `ctle_benchmark_v2`: receiver profiles P1–P4 (three FFE lengths and an FFE + 4-tap DFE), Mueller–Müller and bang-bang clock-recovery proxies at 1/64 UI, NEXT/FEXT crosstalk that passes through the victim's CTLE, noise added after the CTLE, a 200-UI pulse window, CMIS-style LTP, an exact fast DFE, a least-squares trainer, and an N-control coarse-to-fine search.
 - `ctle_v2_diagnostic`: the Stage 1a command; measures every profile over a declared 24-scenario grid with 125 and 625 candidates and reports oracle headroom, best-constant regret, near ties, coarse-to-fine regret, shelf benefit and the Stage 1 gate.
+- `ctle_v2_analysis`: analysis of a finished diagnostic run, without new measurements. It reports eye SNR levels, the gate without links that fail with any CTLE, factor breakdowns, lookup policies with leave-one-out regret, the shelf fixed at one code, catalog-edge effects, the score landscape and measurement health, and optionally compares two runs of the same grid candidate by candidate (for example NLMS against LS). It writes `analysis.md` and `analysis.json`.
 - `eye.histogram_ltp`: new `peak_rule="average"` for the CMIS LTP definition; the default `"minimum"` keeps V1 results unchanged.
 
 **Documentation**

@@ -339,8 +339,9 @@ refuses to overwrite one.
 ### Step 1: check the code
 
 ```powershell
-python -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_v2_diagnostic.py tests/test_eye.py -q
+python -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_v2_diagnostic.py tests/test_ctle_v2_analysis.py tests/test_eye.py -q
 python -m serdes_sim.ctle_v2_diagnostic --help
+python -m serdes_sim.ctle_v2_analysis --help
 ```
 
 ### Step 2: quick run (about 1 minute)
@@ -379,10 +380,32 @@ Test-Path .\data\ml_equalizer\v2-stage1a-diagnostic-nlms
 python -m serdes_sim.ctle_v2_diagnostic --trainer nlms --profiles P1,P3 --output data\ml_equalizer\v2-stage1a-diagnostic-nlms
 ```
 
+### Step 5: analyze the runs (a few seconds)
+
+`ctle_v2_analysis` reads a finished run (`candidate_scores.csv` and
+`manifest.json`) and measures nothing again. It adds the checks that
+`report.md` does not have: eye SNR levels, the gate without links that fail
+with any CTLE, the factors that drive headroom and shelf benefit, lookup
+policies with leave-one-out regret, the shelf fixed at one code, catalog-edge
+effects, the score landscape and measurement health. With `--compare` it also
+compares a second run of the same grid candidate by candidate (here NLMS
+against LS).
+
+```powershell
+python -m serdes_sim.ctle_v2_analysis data\ml_equalizer\v2-stage1a-diagnostic --compare data\ml_equalizer\v2-stage1a-diagnostic-nlms
+```
+
+Without the NLMS run, leave out `--compare` and its path. The command writes
+`analysis.md` (tables) and `analysis.json` (every number, plus one record per
+profile and scenario) into the run directory; `--output DIR` writes them
+elsewhere. Running it again replaces only these two files.
+`--operational-floor-db` (default 11) sets the eye SNR below which a scenario
+counts as a link that fails with any CTLE.
+
 ### In WSL
 
 ```bash
-python3 -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_v2_diagnostic.py tests/test_eye.py -q
+python3 -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_v2_diagnostic.py tests/test_ctle_v2_analysis.py tests/test_eye.py -q
 python3 -m serdes_sim.ctle_v2_diagnostic --quick
 if [ -e data/ml_equalizer/v2-stage1a-diagnostic ]; then
   echo "Output already exists; select a new output path."
@@ -391,6 +414,8 @@ else
 fi
 python3 -m serdes_sim.ctle_v2_diagnostic --trainer nlms --profiles P1,P3 \
   --output data/ml_equalizer/v2-stage1a-diagnostic-nlms
+python3 -m serdes_sim.ctle_v2_analysis data/ml_equalizer/v2-stage1a-diagnostic \
+  --compare data/ml_equalizer/v2-stage1a-diagnostic-nlms
 ```
 
 ### Outputs
@@ -411,4 +436,5 @@ Each run writes five files:
 The gate passes if at least one profile has a mean oracle headroom over
 `ctle-S0-L2-M2-H2` of at least 0.5 dB with the 625-candidate catalog. When
 Steps 3 and 4 are done, keep the output directories unchanged; they are the
-input for the Stage 1a analysis.
+input for the Stage 1a analysis. Step 5 adds `analysis.md` and
+`analysis.json` next to these files and changes nothing else.
