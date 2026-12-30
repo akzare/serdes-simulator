@@ -21,6 +21,9 @@ Rules for every data command:
 - **Analysis tools** (`ctle_v2_analysis`, `ctle_v2b_analysis`) measure
   nothing. They add `analysis.md` and `analysis.json` to the run folder (or to
   `--output`) and change nothing else.
+- **The README figure** (`examples/ml_results_figure.py`) measures nothing
+  either. It writes one PNG to `docs/figures/` (or to `--output`) and replaces
+  the old one.
 
 ## Stage map
 
@@ -45,6 +48,7 @@ flowchart LR
     RP -->|chose the catalog| S1B["Stage 1b diagnostic<br/>v2-stage1b-diagnostic"]
     S1A -->|check against| S1B
     S1B --> A2["Stage 1b analysis<br/>analysis.md"]
+    S1B --> F2["README figure<br/>docs/figures"]
 ```
 
 All folders are under `data/ml_equalizer/`.
@@ -432,14 +436,15 @@ Run it after the Stage 1a main run.
 **Step 1: check the code.**
 
 ```powershell
-python -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_stage1b_model.py tests/test_ctle_v2b_diagnostic.py tests/test_ctle_v2b_analysis.py tests/test_ctle_v2_diagnostic.py tests/test_ctle_v2_range_probe.py -q
+python -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_stage1b_model.py tests/test_ctle_v2b_diagnostic.py tests/test_ctle_v2b_analysis.py tests/test_ml_results_figure.py tests/test_ctle_v2_diagnostic.py tests/test_ctle_v2_range_probe.py -q
 python -m serdes_sim.ctle_v2b_diagnostic --help
 python -m serdes_sim.ctle_v2b_analysis --help
 ```
 
 ```bash
 python3 -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_stage1b_model.py \
-  tests/test_ctle_v2b_diagnostic.py tests/test_ctle_v2b_analysis.py tests/test_ctle_v2_diagnostic.py tests/test_ctle_v2_range_probe.py -q
+  tests/test_ctle_v2b_diagnostic.py tests/test_ctle_v2b_analysis.py tests/test_ml_results_figure.py \
+  tests/test_ctle_v2_diagnostic.py tests/test_ctle_v2_range_probe.py -q
 python3 -m serdes_sim.ctle_v2b_diagnostic --help
 python3 -m serdes_sim.ctle_v2b_analysis --help
 ```
@@ -549,3 +554,19 @@ The analysis has nine sections:
 
 Keep each output folder unchanged after its run: it is the input of the
 analysis and of later checks.
+
+**Step 5 (optional): README figure (about 10 seconds).** Draws
+`docs/figures/ml_stage1b_results.png`, the figure at the top of the README.
+It runs the Step 4 analysis again in memory and refuses a `--quick` run. It
+needs matplotlib; install it once with `python -m pip install -e ".[demo]"`.
+
+```powershell
+python examples\ml_results_figure.py data\ml_equalizer\v2-stage1b-diagnostic
+```
+
+```bash
+python3 examples/ml_results_figure.py data/ml_equalizer/v2-stage1b-diagnostic
+```
+
+For a split run, give both folders, as in Step 4. `--output` writes the PNG
+somewhere else.

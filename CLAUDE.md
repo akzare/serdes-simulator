@@ -38,7 +38,9 @@ and the design docs.
 - The README leads with the ML track (title "SerDes-ML"); the DSP library
   and tutorials follow. Its audience is SerDes DSP, front-end and
   link-training engineers; it names no companies and claims nothing beyond
-  the measured simulation results.
+  the measured simulation results. Its top figure is drawn by
+  `examples/ml_results_figure.py` from the Stage 1b run (tested in
+  `tests/test_ml_results_figure.py`).
 
 ## Working rules from the user
 
@@ -182,8 +184,9 @@ probe (PR #7).
 - **Stage 1b** (branch `v2-stage1b-extended-profile`, benchmark
   `ml-equalizer-3stage-sim-v2b`): the code is commit ebd9352 and its PR is
   open. The user's run is in `data/ml_equalizer/v2-stage1b-diagnostic` and
-  is analyzed. A later commit adds `ctle_v2b_analysis`, the `refl-echo`
-  description fix and the doc rewrites (commands, proposal, README).
+  is analyzed. Later commits add `ctle_v2b_analysis`, the `refl-echo`
+  description fix, the doc rewrites (commands, proposal, README) and the
+  README results figure.
 
 **Stage 1b findings:**
 

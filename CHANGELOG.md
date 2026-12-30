@@ -17,6 +17,7 @@
 - `ctle_v2b_diagnostic`: the Stage 1b command. It measures all 1,715 candidates for P1–P4 in 72 scenarios (the 24 Stage 1a scenarios, their extended versions and 24 one-term stress variants), reports the Stage 1a metrics per family and catalog (125, 625, 1,715), the range and shelf benefits, paired changes against the base scenarios and the Stage 1b gate, and checks the base family against a Stage 1a run (`--check-against`).
 - `ctle_v2_range_probe`: uses the catalog code now in `ctle_cascade_v2`; its results are unchanged.
 - `ctle_v2b_analysis`: analysis of a finished Stage 1b run, with no new measurements: the gate recomputed, pass or fail at the 11 dB floor, timing shifts of the best candidates, the regret of a stale choice, catalog edges, the score surface, fixed-setting baselines (leave-one-out constant and loss table, settings chosen on the base family), coarse-to-fine against the V2 plan's quality bar, and extended-minus-base changes. It merges the folders of a run split by profile and writes `analysis.md` and `analysis.json`.
+- `examples/ml_results_figure.py`: draws the README's Stage 1b results figure (`docs/figures/ml_stage1b_results.png`) from a finished run, through `ctle_v2b_analysis`: the gate's headroom per profile and catalog, and the mean regret of four ways of choosing the CTLE against the V2 target. Tested in `tests/test_ml_results_figure.py`.
 - `ctle_v2b_diagnostic`: corrected description of the `refl-echo` stress variant (the echo is inside the FFE span of P2 and P3). Text only: it appears in the manifest and the report, never in a seed or a score.
 
 **Documentation (Stage 1b)**
@@ -24,7 +25,7 @@
 - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 1b analysis, and the corrected `refl-echo` description.
 - `ML_EQUALIZER_COMMANDS.md`: rewritten for clarity: a stage map with diagrams, one section per stage, and the result of each run.
 - `ML_EQUALIZER_PROPOSAL.md`: revision 2, rewritten for V2 (hypotheses, rules, receiver model, the V1 result and its lessons, the V2 approach, baselines, data, roadmap and status, pass bar), with Mermaid diagrams.
-- `README.md`: leads with the ML track (new title, the selector, results so far and the bar to beat); the DSP library and tutorials follow. The `pyproject.toml` description matches.
+- `README.md`: leads with the ML track (new title, the Stage 1b results figure, the selector, results so far and the bar to beat); the DSP library and tutorials follow. The `pyproject.toml` description matches.
 
 **Documentation**
 - `ML_EQUALIZER_V2_PLAN.md` (revision 3), `ML_EQUALIZER_V1_AUDIT.md`, `PAM4_SERDES_REFERENCE_NOTES.md` and the V2 benchmark definition `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`; Stage 1a and catalog-range probe commands in `ML_EQUALIZER_COMMANDS.md`.

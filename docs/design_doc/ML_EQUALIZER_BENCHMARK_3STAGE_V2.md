@@ -606,6 +606,11 @@ out), coarse-to-fine against the plan's quality bar, and the extended-minus-base
 changes. The sections and commands are in
 [ML_EQUALIZER_COMMANDS.md](ML_EQUALIZER_COMMANDS.md).
 
+`python examples/ml_results_figure.py` draws the README figure from the same
+analysis: the gate's headroom per profile and catalog, and the mean regret of
+the reference CTLE, the leave-one-out constant and loss table, and
+coarse-to-fine, all in the `extended` family.
+
 ## Out of scope
 
 ADC quantization, clipping, CDR loop dynamics and nonlinear blocks remain out

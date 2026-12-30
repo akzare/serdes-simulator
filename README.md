@@ -13,6 +13,15 @@ number of settings. This repository is an open simulator and benchmark that
 tests, with care, whether physics and machine learning can replace that
 search. It also includes a tested DSP library and seven tutorials.
 
+![Left: the eye-SNR gain of the best CTLE over the reference CTLE, per receiver and catalog size. Right: the eye SNR four ways of choosing the CTLE lose against the best one, with the V2 target of 0.05 dB](docs/figures/ml_stage1b_results.png)
+
+*Stage 1b: 24 simulated links per receiver, with TX noise, level mismatch,
+HF-stage noise, jitter and drifting aggressors. P1–P3 are FFE receivers with
+Mueller–Müller clock recovery; P4 is a 4-tap FFE + 4-tap DFE receiver with
+bang-bang clock recovery. Drawn by `python examples/ml_results_figure.py
+data/ml_equalizer/v2-stage1b-diagnostic`. Simulation results, not hardware
+measurements.*
+
 It is written for SerDes DSP, analog front-end and link-training engineers who
 want to know where ML can really help, and for ML researchers who want a
 realistic, honest testbed.
