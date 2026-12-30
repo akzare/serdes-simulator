@@ -539,3 +539,132 @@ The probe writes four files:
 Keep the output directory unchanged after the run; it is the input for the
 analysis. Step 4 adds `analysis.md` and `analysis.json` next to these files
 and changes nothing else.
+
+## V2 Stage 1b: does the CTLE choice still matter on the extended profile?
+
+This stage uses benchmark profile `ml-equalizer-3stage-sim-v2b`
+([definition](ML_EQUALIZER_BENCHMARK_3STAGE_V2.md#stage-1b-profile-ml-equalizer-3stage-sim-v2b)):
+the Stage 1a model plus reflections at fractional delays, TX FFE, RLM and TX
+noise, σ_HF, a drifting aggressor clock, random jitter and PVT corners, and
+the 1,715-candidate catalog (every stage at codes −2..4). It trains no ML
+model. For every receiver profile (P1–P4) it measures all 1,715 candidates in
+72 scenarios, in three families:
+
+| Family | Scenarios | Content |
+|---|---|---|
+| `base` | 24 | The Stage 1a scenarios, every new term off |
+| `extended` | 24 | The same scenarios with TX noise, RLM, σ_HF, jitter and (with crosstalk) clock drift at planning values; the gate uses this family |
+| `stress` | 24 | One new term at a time, at a stronger value, on two base scenarios |
+
+The gate (fixed before the run): Stage 1b passes if at least one profile has
+a mean oracle headroom over `ctle-S0-L2-M2-H2` of at least 0.5 dB with the
+1,715-candidate catalog in the `extended` family. Run it after the Stage 1a
+main run, whose output it uses for a consistency check. Every output
+directory below must not exist yet; the command refuses to overwrite one.
+
+### Step 1: check the code
+
+```powershell
+python -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_stage1b_model.py tests/test_ctle_v2b_diagnostic.py tests/test_ctle_v2_diagnostic.py tests/test_ctle_v2_range_probe.py -q
+python -m serdes_sim.ctle_v2b_diagnostic --help
+```
+
+### Step 2: quick run (about 3–5 minutes)
+
+Three scenarios (a base scenario, its extended version and one stress
+variant) and 4,000-symbol streams, all four profiles. It only checks that the
+command runs end to end; do not analyze its numbers.
+
+```powershell
+Test-Path .\data\ml_equalizer\v2-stage1b-diagnostic-quick
+python -m serdes_sim.ctle_v2b_diagnostic --quick
+```
+
+### Step 3: main run (about 2–3 hours on 8 cores)
+
+4 profiles × 72 scenarios × 1,715 candidates: 493,920 candidate evaluations
+with 50,000 training and 50,000 measurement symbols each, using the converged
+least-squares equalizer. That is about 7 CPU-hours; the command uses all CPU
+cores but one by default (`--workers` changes this). `--check-against`
+compares the base family's 625 Stage 1a candidates with the Stage 1a run:
+their scores must be equal, which shows that the new terms are really off in
+the base family.
+
+```powershell
+Test-Path .\data\ml_equalizer\v2-stage1b-diagnostic
+python -m serdes_sim.ctle_v2b_diagnostic `
+  --output data\ml_equalizer\v2-stage1b-diagnostic `
+  --check-against data\ml_equalizer\v2-stage1a-diagnostic
+```
+
+It prints one line per profile and scenario (the best candidate and the
+elapsed time), then the gate result per profile and the result of the
+consistency check. Results are written only at the end, so an interrupted run
+must be started again (into a new or deleted output directory).
+
+To split the work into two shorter runs (about 1–1.5 hours each), run two
+profiles at a time into two directories. Each run has its own gate result per
+profile; Stage 1b passes if any profile passes.
+
+```powershell
+python -m serdes_sim.ctle_v2b_diagnostic --profiles P1,P2 `
+  --output data\ml_equalizer\v2-stage1b-diagnostic-p1p2 `
+  --check-against data\ml_equalizer\v2-stage1a-diagnostic
+python -m serdes_sim.ctle_v2b_diagnostic --profiles P3,P4 `
+  --output data\ml_equalizer\v2-stage1b-diagnostic-p3p4 `
+  --check-against data\ml_equalizer\v2-stage1a-diagnostic
+```
+
+### Step 4: analysis
+
+`report.md` holds the gate and the main tables. The Stage 1a analysis tool
+(`ctle_v2_analysis`) expects one scenario grid, so do not run it on this
+output; a deeper analysis of the run is done on request.
+
+### In WSL
+
+```bash
+python3 -m pytest tests/test_ctle_cascade_v2.py tests/test_ctle_benchmark_v2.py tests/test_ctle_stage1b_model.py \
+  tests/test_ctle_v2b_diagnostic.py tests/test_ctle_v2_diagnostic.py tests/test_ctle_v2_range_probe.py -q
+python3 -m serdes_sim.ctle_v2b_diagnostic --quick
+if [ -e data/ml_equalizer/v2-stage1b-diagnostic ]; then
+  echo "Output already exists; select a new output path."
+else
+  python3 -m serdes_sim.ctle_v2b_diagnostic --output data/ml_equalizer/v2-stage1b-diagnostic \
+    --check-against data/ml_equalizer/v2-stage1a-diagnostic
+fi
+```
+
+The split alternative in WSL:
+
+```bash
+python3 -m serdes_sim.ctle_v2b_diagnostic --profiles P1,P2 \
+  --output data/ml_equalizer/v2-stage1b-diagnostic-p1p2 \
+  --check-against data/ml_equalizer/v2-stage1a-diagnostic
+python3 -m serdes_sim.ctle_v2b_diagnostic --profiles P3,P4 \
+  --output data/ml_equalizer/v2-stage1b-diagnostic-p3p4 \
+  --check-against data/ml_equalizer/v2-stage1a-diagnostic
+```
+
+### Outputs
+
+Each run writes five files:
+
+- `report.md`: the gate, the consistency check with Stage 1a, problem
+  relevance per family and catalog, range and shelf benefit, the extended
+  family against its base scenarios, the effect of every stress variant, and
+  means per loss level. Read this first.
+- `summary.json`: every number in the report.
+- `scenario_summary.csv`: one row per profile, scenario and catalog (125, 625
+  and 1,715 candidates): oracle, reference and center scores, headroom,
+  best-constant regret, near ties, coarse-to-fine regret and evaluations,
+  shelf and range benefit, failures.
+- `candidate_scores.csv`: one row per profile, scenario and candidate (493,920
+  rows in the main run, about 110 MB), with the Stage 1a columns plus
+  `family` and `in_625_catalog`.
+- `manifest.json`: versions, evaluator settings, profiles, every scenario's
+  definition (family, base scenario and Stage 1b terms) and the zeros and
+  poles of every stage code.
+
+Keep the output directory unchanged after the run; it is the input for the
+analysis.

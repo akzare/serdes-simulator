@@ -1,9 +1,9 @@
-"""Candidate evaluator for benchmark profile ml-equalizer-3stage-sim-v2 (V2 plan, Stage 1a).
+"""Candidate evaluator for the v2 benchmark profiles (V2 plan, Stages 1a and 1b).
 
 The v1 evaluator (``ctle_benchmark.py``) stays unchanged so v1 results remain
-reproducible. This module evaluates the 625-candidate v2 catalog
-(``ctle_cascade_v2.py``) and changes the receiver model as the V2 plan
-(section 5.1) and the v1 audit require:
+reproducible. This module evaluates the v2 catalogs (``ctle_cascade_v2.py``)
+and changes the receiver model as the V2 plan (section 5.1) and the v1 audit
+require. Stage 1a (profile ml-equalizer-3stage-sim-v2) added:
 
 * receiver profiles P1-P4: three FFE lengths and one short FFE + 4-tap DFE;
 * an AFE bandwidth limit on the signal, the input noise and the crosstalk;
@@ -16,16 +16,36 @@ reproducible. This module evaluates the 625-candidate v2 catalog
 * a pulse window of 200 UI, long enough for the shelf stage's tail;
 * CMIS-style LTP, the average of the two neighboring peaks (audit item A6).
 
+Stage 1b (profile ml-equalizer-3stage-sim-v2b) adds the rest of section 5.1,
+each as an optional scenario term that is off by default:
+
+* reflections at fractional-UI delays (FractionalEcho), which create notches;
+* a transmitter with a 3-tap FFE, level mismatch (RLM) and TX noise
+  (TransmitterImpairment);
+* sigma_HF, noise generated at the output of the high-frequency CTLE stage;
+* a clock-frequency offset of the crosstalk aggressors, so their sampling
+  phase drifts instead of staying at 0.37 UI;
+* random jitter (RJ) of the sampling instant;
+* PVT corners of the CTLE and AFE (CtleCorner).
+
+With every new term off, a scenario gives exactly the Stage 1a result.
+
 Signal model, one symbol-spaced sample per UI at the locked sampling phase:
 
-    rx[n] = sum_j pulse[j] * a[n - j]                 (victim signal and ISI)
+    rx[n] = sum_j pulse[j] * x[n - j]                 (victim signal and ISI)
           + (w_in * noise_taps)[n]                    (input noise through CTLE + AFE)
+          + (w_hf * hf_taps)[n]                       (noise from the HF stage's output)
           + w_post[n]                                 (noise added after the CTLE)
           + sum_j xt_pulse[j] * b[n - j]              (each crosstalk aggressor)
+          + tau[n] * sum_j slope[j] * x[n - j]        (random jitter, to first order)
 
-where a and b are independent PAM4 level streams (-3, -1, +1, +3), w_in and
-w_post are white Gaussian streams, and every candidate in a scenario reuses
-the same streams (common random numbers, as in v1).
+where x is the transmitted level stream (the PAM4 levels -3, -1, +1, +3, with
+the RLM inner levels and TX noise if declared), b are independent aggressor
+level streams, w_in, w_hf and w_post are white Gaussian streams, tau is the
+random sampling-time error and slope is the pulse's time derivative. The TX
+FFE and the reflections are part of the channel, so they are inside pulse.
+Every candidate in a scenario reuses the same streams (common random numbers,
+as in v1).
 """
 
 from __future__ import annotations
@@ -38,12 +58,14 @@ from numpy.lib.stride_tricks import sliding_window_view
 from scipy.signal import oaconvolve
 
 from .adapt import LmsResult, decision_delay, estimate_scale, lms_ffe_dfe
-from .channel import add_delayed_echo, lossy_channel_impulse
+from .channel import add_delayed_echo, add_fractional_echoes, lossy_channel_impulse
 from .ctle_benchmark import EchoImpairment
 from .ctle_cascade_v2 import (
     CATALOG_VERSION_V2,
+    CATALOG_VERSION_V2B,
     DEFAULT_AFE_BANDWIDTH,
     DEFAULT_SHELF_ZERO,
+    CtleCorner,
     CtleV2Candidate,
     afe_analog,
     analog_response,
@@ -55,9 +77,22 @@ from .ctle_cascade_v2 import (
 from .equalizers import ffe_output, slice_pam4
 from .eye import HistogramLtp, electrical_eye_snr_db, histogram_ltp, soft_level_stats
 from .signal import LEVELS, symbols_to_levels
+from .tx import apply_symbol_spaced_fir, three_tap_tx
 
 # Written into every v2 result so it cannot be confused with v1 output.
 BENCHMARK_ID_V2 = CATALOG_VERSION_V2
+
+# The Stage 1b profile: the 1715-candidate catalog and the Stage 1b scenario terms.
+BENCHMARK_ID_V2B = CATALOG_VERSION_V2B
+
+# Largest random-jitter rms accepted, in UI. Jitter is modeled to first order
+# (sample + time error x slope), which is accurate only for small errors; the V2
+# plan's range is 0-0.02 UI.
+MAX_JITTER_RMS_UI = 0.1
+
+# Largest aggressor clock-frequency offset accepted, in ppm (parts per million).
+# Ethernet clocks are within +-100 ppm, so two of them differ by up to 200 ppm.
+MAX_FREQUENCY_OFFSET_PPM = 1000.0
 
 # Clock-recovery rules this evaluator understands (see lock_sampling_phase).
 TIMING_RULES = ("mm", "bb", "peak")
@@ -112,15 +147,23 @@ class CrosstalkImpairment:
 
     The aggressors are sampled phase_offset_ui after the victim's sampling
     instant, because their clocks are not synchronized with the victim's.
+
+    frequency_offset_ppm (Stage 1b) lets the aggressors' clock run that many
+    parts per million faster (positive) or slower (negative) than the
+    victim's. Their sampling phase then drifts by frequency_offset_ppm * 1e-6
+    UI per symbol, starting at phase_offset_ui, and passes through every
+    phase. Each time it crosses a whole UI the aggressor slips by one symbol.
+    0 keeps the fixed phase of Stage 1a.
     """
 
     next_rms: float = 0.0  # NEXT rms at the receiver input (level units)
     fext_rms: float = 0.0  # FEXT rms at the receiver input (level units)
     phase_offset_ui: float = 0.37  # aggressor sampling offset in UI, 0 <= offset < 1
     next_corner: float = 0.25  # NEXT high-pass corner in cycles/UI
+    frequency_offset_ppm: float = 0.0  # aggressor clock offset in ppm (0 = fixed phase)
 
     def __post_init__(self) -> None:
-        values = (self.next_rms, self.fext_rms, self.phase_offset_ui, self.next_corner)
+        values = (self.next_rms, self.fext_rms, self.phase_offset_ui, self.next_corner, self.frequency_offset_ppm)
         # All parameters must be real numbers.
         if not np.isfinite(values).all():
             raise ValueError("crosstalk parameters must be finite")
@@ -135,11 +178,113 @@ class CrosstalkImpairment:
         # The high-pass corner must be a positive frequency.
         if self.next_corner <= 0:
             raise ValueError("next_corner must be positive")
+        # A clock offset beyond any real oscillator tolerance is rejected.
+        if abs(self.frequency_offset_ppm) > MAX_FREQUENCY_OFFSET_PPM:
+            raise ValueError(f"frequency_offset_ppm must be within +-{MAX_FREQUENCY_OFFSET_PPM:g}")
+
+
+@dataclass(frozen=True)
+class FractionalEcho:
+    """One reflection: a copy of the channel response, scaled by rho and delayed by delay_ui.
+
+    Two impedance discontinuities (a connector, a via, a package) send part of
+    the signal back and forth once, so it arrives a second time: delay_ui
+    later (the round trip between them) and scaled by rho (the product of
+    their reflection coefficients, sign included). The delay can be any number
+    of UI, so the echo's notches can fall anywhere in the band. V2 plan,
+    section 7.1: delays of 2-30 UI and |rho| up to 0.15.
+    """
+
+    rho: float  # echo amplitude relative to the direct path
+    delay_ui: float  # delay after the direct path, in UI (may be fractional)
+
+    def __post_init__(self) -> None:
+        # NaN or infinite values would make the channel meaningless.
+        if not np.isfinite((self.rho, self.delay_ui)).all():
+            raise ValueError("echo values must be finite")
+        # A passive reflection is weaker than the direct path.
+        if abs(self.rho) >= 1:
+            raise ValueError("echo rho must satisfy abs(rho) < 1")
+        # The echo arrives after the direct path.
+        if self.delay_ui <= 0:
+            raise ValueError("echo delay_ui must be positive")
+
+
+@dataclass(frozen=True)
+class TransmitterImpairment:
+    """Transmitter settings and defects: a 3-tap FFE, level mismatch (RLM) and TX noise.
+
+    * **FFE:** symbol slot n sends ffe_pre * a[n+1] + main * a[n] + ffe_post *
+      a[n-1], where main = 1 - |ffe_pre| - |ffe_post| (tx.three_tap_tx: the
+      peak swing is fixed). The side taps are normally negative (de-emphasis).
+    * **RLM** (ratio of level mismatch, IEEE 802.3): the inner levels are sent
+      at -rlm and +rlm instead of -1 and +1, while the outer levels stay at
+      -3 and +3. With ES = rlm / 3 this is the 802.3 definition
+      RLM = min(3 ES, 2 - 3 ES). The middle eye is then rlm times its
+      nominal height, the way COM's RLM factor scales the worst eye.
+      Planning range 0.92-1.0.
+    * **TX noise:** white Gaussian noise added to every transmitted symbol
+      value, snr_db below the mean power of the four transmitted levels. It
+      reaches the sampler through the same pulse response as the signal (FFE
+      included), as in COM (SNR_TX; planning range 29-33 dB). None means no
+      TX noise.
+
+    The receiver knows none of this: it still trains on, and slices, the
+    nominal levels -3, -1, +1, +3.
+    """
+
+    ffe_pre: float = 0.0  # pre-cursor tap (multiplies the next symbol)
+    ffe_post: float = 0.0  # post-cursor tap (multiplies the previous symbol)
+    rlm: float = 1.0  # inner levels at -rlm and +rlm (1.0 = ideal levels)
+    snr_db: float | None = None  # TX signal-to-noise ratio in dB (None = no TX noise)
+
+    def __post_init__(self) -> None:
+        # NaN or infinite values would make the transmitter meaningless.
+        if not np.isfinite((self.ffe_pre, self.ffe_post, self.rlm)).all():
+            raise ValueError("transmitter values must be finite")
+        # The side taps must leave a positive main tap (three_tap_tx checks it).
+        three_tap_tx(self.ffe_pre, self.ffe_post)
+        # rlm = 1 is ideal; below 1 the inner levels move toward the middle.
+        if not 0 < self.rlm <= 1:
+            raise ValueError("rlm must satisfy 0 < rlm <= 1")
+        # A TX SNR, if given, is a finite number of dB (a boolean is not).
+        if self.snr_db is not None and (isinstance(self.snr_db, bool) or not np.isfinite(self.snr_db)):
+            raise ValueError("snr_db must be None or a finite number")
+
+    @property
+    def ffe_taps(self) -> np.ndarray:
+        """The FFE taps [pre, main, post], with |pre| + main + |post| = 1."""
+        taps, _cursor = three_tap_tx(self.ffe_pre, self.ffe_post)
+        return taps
+
+    @property
+    def has_ffe(self) -> bool:
+        """True if the FFE is not the identity (a side tap is not zero)."""
+        return self.ffe_pre != 0 or self.ffe_post != 0
+
+    @property
+    def levels(self) -> np.ndarray:
+        """The four transmitted levels for symbols 0..3: -3, -rlm, +rlm, +3."""
+        return np.array([-3.0, -self.rlm, self.rlm, 3.0])
+
+    @property
+    def noise_sigma(self) -> float:
+        """Standard deviation of the TX noise per symbol, in level units (0 without TX noise)."""
+        if self.snr_db is None:
+            return 0.0
+        # Mean power of the four equally likely transmitted levels (5.0 for ideal levels).
+        power = float(np.mean(self.levels**2))
+        # SNR = power / sigma**2, so sigma = sqrt(power) * 10**(-SNR/20).
+        return float(np.sqrt(power) * 10 ** (-self.snr_db / 20))
 
 
 @dataclass(frozen=True)
 class CtleScenarioV2:
-    """One channel and noise condition of the v2 benchmark."""
+    """One channel and noise condition of the v2 benchmark.
+
+    The fields after crosstalk are the Stage 1b terms. Their defaults switch
+    them off, which gives exactly the Stage 1a scenario.
+    """
 
     loss_db: float  # channel loss at Nyquist (0.5 cycles/UI) in dB
     skin_fraction: float  # share of that loss from the sqrt(f) skin-effect term
@@ -148,9 +293,14 @@ class CtleScenarioV2:
     seed: int  # root seed of every random stream of this scenario
     echo: EchoImpairment | None = None  # optional integer-UI reflection (v1 model)
     crosstalk: CrosstalkImpairment | None = None  # optional NEXT/FEXT aggressors
+    reflections: tuple[FractionalEcho, ...] = ()  # Stage 1b: echoes at fractional delays
+    transmitter: TransmitterImpairment | None = None  # Stage 1b: TX FFE, RLM, TX noise
+    sigma_hf: float = 0.0  # Stage 1b: noise std per oversampled sample at the HF stage's output
+    jitter_rms_ui: float = 0.0  # Stage 1b: random jitter of the sampling instant, rms in UI
+    corner: CtleCorner | None = None  # Stage 1b: PVT corner of the CTLE and AFE (None = nominal)
 
     def __post_init__(self) -> None:
-        values = (self.loss_db, self.skin_fraction, self.sigma_in, self.sigma_post)
+        values = (self.loss_db, self.skin_fraction, self.sigma_in, self.sigma_post, self.sigma_hf, self.jitter_rms_ui)
         # NaN or infinite parameters would make the simulation meaningless.
         if not np.isfinite(values).all():
             raise ValueError("scenario values must be finite")
@@ -161,8 +311,11 @@ class CtleScenarioV2:
         if not 0 <= self.skin_fraction <= 1:
             raise ValueError("skin_fraction must be between 0 and 1")
         # Standard deviations cannot be negative.
-        if self.sigma_in < 0 or self.sigma_post < 0:
+        if self.sigma_in < 0 or self.sigma_post < 0 or self.sigma_hf < 0:
             raise ValueError("noise standard deviations must be non-negative")
+        # Jitter is modeled to first order, which holds only for small time errors.
+        if not 0 <= self.jitter_rms_ui <= MAX_JITTER_RMS_UI:
+            raise ValueError(f"jitter_rms_ui must be between 0 and {MAX_JITTER_RMS_UI} UI")
         # The seed must be a non-negative integer (booleans are rejected).
         if isinstance(self.seed, bool) or not isinstance(self.seed, (int, np.integer)) or self.seed < 0:
             raise ValueError("seed must be a non-negative integer")
@@ -171,6 +324,18 @@ class CtleScenarioV2:
             raise ValueError("echo must be an EchoImpairment")
         if self.crosstalk is not None and not isinstance(self.crosstalk, CrosstalkImpairment):
             raise ValueError("crosstalk must be a CrosstalkImpairment")
+        # Reflections: a tuple (so the scenario stays hashable) of FractionalEcho values.
+        if not isinstance(self.reflections, tuple) or not all(
+            isinstance(echo, FractionalEcho) for echo in self.reflections
+        ):
+            raise ValueError("reflections must be a tuple of FractionalEcho")
+        # Two reflection models at once would be ambiguous: use one or the other.
+        if self.echo is not None and self.reflections:
+            raise ValueError("use either echo (v1 integer-UI model) or reflections, not both")
+        if self.transmitter is not None and not isinstance(self.transmitter, TransmitterImpairment):
+            raise ValueError("transmitter must be a TransmitterImpairment")
+        if self.corner is not None and not isinstance(self.corner, CtleCorner):
+            raise ValueError("corner must be a CtleCorner")
 
 
 @dataclass(frozen=True)
@@ -271,6 +436,9 @@ class PreparedScenarioV2:
     adaptation_symbols: np.ndarray = field(repr=False)  # victim symbols for training
     measurement_symbols: np.ndarray = field(repr=False)  # victim symbols for measurement
     streams: dict = field(repr=False)  # noise and aggressor streams, by name
+    # Transmitted level streams, by part ("adaptation", "measurement"): the nominal
+    # levels, or the RLM levels plus TX noise when the scenario declares a transmitter.
+    transmitted: dict = field(repr=False)
 
 
 def input_noise_sigma(
@@ -366,6 +534,22 @@ def sample_symbol_spaced(pulse_fine: np.ndarray, instant: int, resolution: int, 
     valid = (positions >= 0) & (positions < pulse_fine.size)
     taps[valid] = pulse_fine[positions[valid]]
     return taps
+
+
+def pulse_slope(pulse_fine: np.ndarray, instant: int, resolution: int, n_pre: int, n_post: int) -> np.ndarray:
+    """Time derivative of the pulse at the symbol-spaced sampling instants, in level units per UI.
+
+    Same taps as sample_symbol_spaced (n_pre pre-cursors, the main cursor,
+    n_post post-cursors), but each one is the slope of the pulse there: a
+    central difference over one fine step (1/resolution UI) on each side.
+    Random jitter uses it: sampling tau UI late changes a sample by about
+    tau times this slope.
+    """
+    # The pulse one fine step after and one fine step before every sampling instant.
+    later = sample_symbol_spaced(pulse_fine, instant + 1, resolution, n_pre, n_post)
+    earlier = sample_symbol_spaced(pulse_fine, instant - 1, resolution, n_pre, n_post)
+    # The two samples are 2 fine steps = 2/resolution UI apart.
+    return (later - earlier) * (resolution / 2.0)
 
 
 def ls_train(rx, ref_levels, n_pre: int, n_post: int, cursor: int, n_fb: int = 0, skip: int = 0) -> LmsResult:
@@ -470,6 +654,58 @@ def run_dfe(y_ffe, fb_taps, true_symbols, scale: float) -> tuple[np.ndarray, np.
     return soft, decided
 
 
+def drifting_crosstalk(aggressor_levels, table, n: int, offset: float) -> np.ndarray:
+    """Crosstalk of one aggressor whose clock runs `offset` faster than the victim's (relative).
+
+    table[p, i] is the aggressor's symbol-spaced pulse at tap i when its
+    sampling phase is p fine steps after the starting phase; the table has
+    R rows, one per fine step of one UI. After m victim symbols the phase has
+    moved by offset * m UI, which is k_m = round(R * offset * m) fine steps.
+    That splits into whole UI, s_m = floor(k_m / R), and the rest,
+    p_m = k_m - R * s_m. Each whole UI is one aggressor symbol slip, so
+
+        x[m] = sum_i b[m + s_m - i] * table[p_m, i],
+
+    where b are the aggressor's levels (0 before its first symbol). With
+    offset = 0 this is the fixed-phase crosstalk, x = b convolved with table[0].
+    k_m changes by at most one step from one symbol to the next (R * |offset|
+    is far below 1), so x is computed in runs of equal k_m, with one short
+    convolution per run.
+    """
+    levels = np.asarray(aggressor_levels, dtype=float)
+    table = np.asarray(table, dtype=float)
+    if table.ndim != 2 or table.shape[0] < 1 or table.shape[1] < 1:
+        raise ValueError("table must be a non-empty 2-D array (phase steps x taps)")
+    if isinstance(n, bool) or not isinstance(n, (int, np.integer)) or n < 1:
+        raise ValueError("n must be a positive integer")
+    resolution, width = table.shape
+    # Fine steps of phase drift at every victim symbol m.
+    steps = np.rint(resolution * offset * np.arange(n)).astype(np.int64)
+    # Whole-UI slips and the remaining phase step (0 .. resolution-1) of every symbol.
+    slips = np.floor_divide(steps, resolution)
+    phases = steps - resolution * slips
+    # Runs of equal drift: where a run starts and where it ends (exclusive).
+    run_starts = np.concatenate([[0], np.flatnonzero(np.diff(steps)) + 1])
+    run_ends = np.concatenate([run_starts[1:], [n]])
+    # Zeros in front of the levels: width - 1 symbols of empty history for the
+    # convolution, plus room for slips backward (a slower aggressor clock).
+    front = width - 1 + max(0, -int(slips.min()))
+    # Zeros behind them, in case the slips reach past the last drawn symbol.
+    back = max(0, n + int(slips.max()) - levels.size)
+    padded = np.concatenate([np.zeros(front), levels, np.zeros(back)])
+    out = np.empty(n)
+    for first, last in zip(run_starts, run_ends):
+        slip = int(slips[first])
+        phase = int(phases[first])
+        # b[j] sits at padded[j + front]. The outputs first .. last-1 need the
+        # symbols first + slip - (width - 1) .. last - 1 + slip.
+        low = first + slip - (width - 1) + front
+        high = last + slip + front
+        # "valid" returns exactly last - first outputs: x[first .. last-1].
+        out[first:last] = np.convolve(padded[low:high], table[phase], mode="valid")
+    return out
+
+
 class CtleV2Evaluator:
     """Evaluate v2 catalog candidates for one receiver profile.
 
@@ -504,7 +740,9 @@ class CtleV2Evaluator:
             round(scenario.sigma_in * 10_000),
             round(scenario.sigma_post * 10_000),
         )
-        # One independent child generator per named stream.
+        # One independent child generator per named stream. The first ten are
+        # the Stage 1a streams; the Stage 1b streams are appended after them, so
+        # the first ten children (and so every Stage 1a stream) stay identical.
         names = (
             "adaptation_symbols",
             "adaptation_noise_in",
@@ -516,6 +754,13 @@ class CtleV2Evaluator:
             "measurement_noise_post",
             "measurement_next",
             "measurement_fext",
+            # Stage 1b: HF-stage noise, TX noise and sampling jitter.
+            "adaptation_noise_hf",
+            "adaptation_noise_tx",
+            "adaptation_jitter",
+            "measurement_noise_hf",
+            "measurement_noise_tx",
+            "measurement_jitter",
         )
         children = np.random.SeedSequence(entropy).spawn(len(names))
         rngs = dict(zip(names, (np.random.default_rng(child) for child in children)))
@@ -524,6 +769,18 @@ class CtleV2Evaluator:
         # Input-noise innovations need noise_taps - 1 extra samples so the shaped
         # noise is stationary from the first symbol.
         extra = config.noise_taps - 1
+        # A drifting aggressor clock sends more symbols than the victim when it
+        # is faster: one more per 1/offset symbols. Draw enough of them (none
+        # extra without a frequency offset, which keeps Stage 1a's streams).
+        crosstalk = scenario.crosstalk
+        # Relative frequency offset of the aggressor clock (1e-6 per ppm).
+        offset = 0.0 if crosstalk is None else crosstalk.frequency_offset_ppm * 1e-6
+        extra_adapt = extra_measure = 0
+        if offset != 0:
+            # One more symbol per 1/offset victim symbols (none for a slower
+            # aggressor clock), plus a margin of two.
+            extra_adapt = int(np.ceil(max(offset, 0.0) * n_adapt)) + 2
+            extra_measure = int(np.ceil(max(offset, 0.0) * n_measure)) + 2
         streams = {
             # White input noise with std sigma_in (shaped later by each candidate).
             "adaptation_noise_in": rngs["adaptation_noise_in"].normal(0.0, scenario.sigma_in, n_adapt + extra),
@@ -532,23 +789,62 @@ class CtleV2Evaluator:
             "adaptation_noise_post": rngs["adaptation_noise_post"].normal(0.0, scenario.sigma_post, n_adapt),
             "measurement_noise_post": rngs["measurement_noise_post"].normal(0.0, scenario.sigma_post, n_measure),
             # Independent PAM4 symbol streams for the two aggressors.
-            "adaptation_next": rngs["adaptation_next"].integers(0, 4, n_adapt),
-            "adaptation_fext": rngs["adaptation_fext"].integers(0, 4, n_adapt),
-            "measurement_next": rngs["measurement_next"].integers(0, 4, n_measure),
-            "measurement_fext": rngs["measurement_fext"].integers(0, 4, n_measure),
+            "adaptation_next": rngs["adaptation_next"].integers(0, 4, n_adapt + extra_adapt),
+            "adaptation_fext": rngs["adaptation_fext"].integers(0, 4, n_adapt + extra_adapt),
+            "measurement_next": rngs["measurement_next"].integers(0, 4, n_measure + extra_measure),
+            "measurement_fext": rngs["measurement_fext"].integers(0, 4, n_measure + extra_measure),
         }
+        # Stage 1b streams, drawn only when their term is on (unit normals are
+        # scaled here, so a stream does not depend on its own level).
+        for part, n in (("adaptation", n_adapt), ("measurement", n_measure)):
+            if scenario.sigma_hf > 0:
+                # White noise at the HF stage's output, std sigma_hf (shaped later by
+                # each candidate); warm-up samples as for the input noise.
+                streams[f"{part}_noise_hf"] = scenario.sigma_hf * rngs[f"{part}_noise_hf"].standard_normal(n + extra)
+            if scenario.jitter_rms_ui > 0:
+                # Sampling-time error of every symbol, in UI.
+                streams[f"{part}_jitter"] = scenario.jitter_rms_ui * rngs[f"{part}_jitter"].standard_normal(n)
         # Victim symbol streams (0..3 indices; levels via symbols_to_levels).
         adaptation_symbols = rngs["adaptation_symbols"].integers(0, 4, n_adapt)
         measurement_symbols = rngs["measurement_symbols"].integers(0, 4, n_measure)
 
-        # Victim channel: minimum-phase sqrt(f) + f loss model, optional echo.
+        # Transmitted level streams: what the transmitter actually sends.
+        transmitted = {}
+        for part, symbols in (("adaptation", adaptation_symbols), ("measurement", measurement_symbols)):
+            transmitter = scenario.transmitter
+            if transmitter is None:
+                # Ideal transmitter: the nominal levels (exactly the Stage 1a signal).
+                transmitted[part] = symbols_to_levels(symbols).astype(float)
+                continue
+            # Levels with the RLM inner-level ratio: -3, -rlm, +rlm, +3.
+            levels = transmitter.levels[symbols]
+            if transmitter.noise_sigma > 0:
+                # TX noise: an independent Gaussian value added to every symbol.
+                levels = levels + transmitter.noise_sigma * rngs[f"{part}_noise_tx"].standard_normal(symbols.size)
+            transmitted[part] = levels
+
+        # Victim channel: minimum-phase sqrt(f) + f loss model.
         channel = lossy_channel_impulse(
             scenario.loss_db, config.samples_per_ui, config.channel_fft_size, scenario.skin_fraction
         )
         if scenario.echo is not None:
+            # Optional v1 integer-UI echo.
             channel = add_delayed_echo(channel, scenario.echo.rho, scenario.echo.delay_ui, config.samples_per_ui)
-            # The echo lengthens the impulse; keep the configured length.
-            channel = channel[: config.channel_fft_size]
+        if scenario.reflections:
+            # Stage 1b echoes at fractional delays; every one must arrive inside the channel window.
+            window_ui = config.channel_fft_size / config.samples_per_ui
+            if max(echo.delay_ui for echo in scenario.reflections) >= window_ui:
+                raise ValueError(f"reflection delays must be shorter than the {window_ui:g}-UI channel window")
+            channel = add_fractional_echoes(
+                channel, [(echo.rho, echo.delay_ui) for echo in scenario.reflections], config.samples_per_ui
+            )
+        if scenario.transmitter is not None and scenario.transmitter.has_ffe:
+            # The TX FFE is part of the transmitted waveform, so it shapes the
+            # channel response (and FEXT, which couples along the same line).
+            channel = apply_symbol_spaced_fir(channel, scenario.transmitter.ffe_taps, config.samples_per_ui)
+        # Echoes and FFE lengthen the impulse; keep the configured length (the
+        # cut-off part is the far tail, which has decayed).
+        channel = channel[: config.channel_fft_size]
 
         # Crosstalk sources, scaled to their rms at the receiver input.
         next_source = None
@@ -572,6 +868,7 @@ class CtleV2Evaluator:
             adaptation_symbols=adaptation_symbols,
             measurement_symbols=measurement_symbols,
             streams=streams,
+            transmitted=transmitted,
         )
 
     def _next_coupling_impulse(self, crosstalk: CrosstalkImpairment) -> np.ndarray:
@@ -635,11 +932,13 @@ class CtleV2Evaluator:
         """Train the profile's equalizer for one candidate and measure its eye SNR."""
         config = self.config
         profile = self.profile
+        scenario = prepared.scenario
         resolution = config.timing_resolution
 
         # 1) Receiver response of this candidate (shelf, CTLE, AFE) on the FFT grid,
-        #    computed once and reused for the signal and both aggressors.
-        response = candidate_response(candidate, self._frequencies, config.afe_bandwidth)
+        #    in the scenario's PVT corner (None = nominal), computed once and
+        #    reused for the signal and both aggressors.
+        response = candidate_response(candidate, self._frequencies, config.afe_bandwidth, scenario.corner)
 
         # 2) Victim response to one symbol at the fine timing resolution.
         pulse_fine = self._symbol_response(prepared.channel_impulse, response)
@@ -652,28 +951,52 @@ class CtleV2Evaluator:
         pulse = sample_symbol_spaced(pulse_fine, instant, resolution, config.pulse_pre, config.pulse_post)
         cursor = config.pulse_pre
 
-        # 5) Input-noise shaping FIR of this candidate (cached per candidate).
+        # 4b) Random jitter needs the pulse's time derivative at the same
+        #     instants (level units per UI; see pulse_slope).
+        slope = None
+        if scenario.jitter_rms_ui > 0:
+            slope = pulse_slope(pulse_fine, instant, resolution, config.pulse_pre, config.pulse_post)
+
+        # 5) Input-noise shaping FIR of this candidate (cached per candidate and corner).
         noise_taps = noise_shaping_taps_v2(
-            candidate, config.samples_per_ui, config.noise_taps, config.noise_fft_size, config.afe_bandwidth
+            candidate,
+            config.samples_per_ui,
+            config.noise_taps,
+            config.noise_fft_size,
+            config.afe_bandwidth,
+            scenario.corner,
         )
+        # 5b) The same for noise generated at the HF stage's output: it skips the
+        #     high stage (start "hf_output"), so high-stage peaking does not amplify it.
+        hf_taps = None
+        if scenario.sigma_hf > 0:
+            hf_taps = noise_shaping_taps_v2(
+                candidate,
+                config.samples_per_ui,
+                config.noise_taps,
+                config.noise_fft_size,
+                config.afe_bandwidth,
+                scenario.corner,
+                "hf_output",
+            )
 
         # 6) Symbol-spaced crosstalk pulses, sampled at the victim's instant plus
         #    the aggressors' clock offset.
         crosstalk_pulses = self._crosstalk_pulses(prepared, response, instant)
 
         # 7) Received samples for training and for measurement (same streams for
-        #    every candidate of this scenario).
+        #    every candidate of this scenario). The training reference is the
+        #    nominal levels, whatever the transmitter actually sent.
         adaptation_levels = symbols_to_levels(prepared.adaptation_symbols).astype(float)
-        adaptation_rx = self._received(prepared, "adaptation", adaptation_levels, pulse, noise_taps, crosstalk_pulses)
-        measurement_levels = symbols_to_levels(prepared.measurement_symbols).astype(float)
-        measurement_rx = self._received(
-            prepared, "measurement", measurement_levels, pulse, noise_taps, crosstalk_pulses
-        )
+        adaptation_rx = self._received(prepared, "adaptation", pulse, noise_taps, crosstalk_pulses, hf_taps, slope)
+        measurement_rx = self._received(prepared, "measurement", pulse, noise_taps, crosstalk_pulses, hf_taps, slope)
 
         # 8) Symbols to skip at the start of every stream: the convolutions need
-        #    that many symbols of history before they reach steady state.
+        #    that many symbols of history before they reach steady state. The
+        #    crosstalk length is its last axis: a drifting aggressor has a table
+        #    with one row per phase.
         n_ffe = profile.ffe_pre + 1 + profile.ffe_post
-        longest_crosstalk = max((p.size for p in crosstalk_pulses.values()), default=0)
+        longest_crosstalk = max((p.shape[-1] for p in crosstalk_pulses.values()), default=0)
         settle = max(pulse.size + n_ffe + profile.dfe_taps, config.noise_taps, longest_crosstalk)
 
         # 9) Train the FFE (and DFE) on the training stream.
@@ -748,55 +1071,102 @@ class CtleV2Evaluator:
         return rectangle_pulse(fine, config.timing_resolution)
 
     def _crosstalk_pulses(self, prepared: PreparedScenarioV2, response: np.ndarray, instant: int) -> dict:
-        """Symbol-spaced crosstalk pulses after this candidate's CTLE and AFE."""
+        """Symbol-spaced crosstalk pulses after this candidate's CTLE and AFE.
+
+        Without a clock-frequency offset, each aggressor gets one pulse (a 1-D
+        array) at its fixed sampling phase. With an offset, each gets a table
+        (a 2-D array) for drifting_crosstalk: row p is the same window of the
+        pulse sampled p fine steps (p/64 UI) after the starting phase, for
+        every p within one UI. Row 0 is the fixed-phase pulse.
+        """
         config = self.config
+        resolution = config.timing_resolution
         crosstalk = prepared.scenario.crosstalk
         pulses = {}
         if crosstalk is None:
             return pulses
         # The aggressors are sampled at the victim's instant plus their offset.
-        aggressor_instant = instant + int(round(crosstalk.phase_offset_ui * config.timing_resolution))
+        aggressor_instant = instant + int(round(crosstalk.phase_offset_ui * resolution))
         for name, source in (("next", prepared.next_source), ("fext", prepared.fext_source)):
             if source is None:
                 continue
             # Same receiver response as the victim: peaking amplifies crosstalk too.
             fine_pulse = self._symbol_response(source, response)
             # Sampling phase of the aggressor within one UI.
-            phase = aggressor_instant % config.timing_resolution
+            phase = aggressor_instant % resolution
             # One sample per UI at that phase.
-            samples = fine_pulse[phase :: config.timing_resolution]
+            samples = fine_pulse[phase::resolution]
             # Keep a window around the largest sample; the aggressor's symbols
             # are independent of the victim's, so the window's start time does
             # not matter, only its shape.
             peak = int(np.argmax(np.abs(samples)))
             start = max(peak - config.crosstalk_pre, 0)
-            pulses[name] = samples[start : peak + config.pulse_post + 1].copy()
+            if crosstalk.frequency_offset_ppm == 0:
+                # Fixed phase (Stage 1a): one pulse.
+                pulses[name] = samples[start : peak + config.pulse_post + 1].copy()
+                continue
+            # Drifting phase: the same window of symbol offsets (taps) at every
+            # phase step p = 0 .. resolution-1 after the starting phase.
+            taps = np.arange(start, peak + config.pulse_post + 1)
+            # Fine-grid position of each (phase step, tap) pair; row 0 is the fixed pulse.
+            positions = phase + np.arange(resolution)[:, None] + resolution * taps[None, :]
+            # Positions past the end of the fine pulse hold zero (the tail has decayed).
+            table = np.zeros(positions.shape)
+            inside = positions < fine_pulse.size
+            table[inside] = fine_pulse[positions[inside]]
+            pulses[name] = table
         return pulses
 
     def _received(
         self,
         prepared: PreparedScenarioV2,
         part: str,
-        levels: np.ndarray,
         pulse: np.ndarray,
         noise_taps: np.ndarray,
         crosstalk_pulses: dict,
+        hf_taps: np.ndarray | None = None,
+        slope: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Symbol-spaced received samples for the "adaptation" or "measurement" stream."""
+        """Symbol-spaced received samples for the "adaptation" or "measurement" stream.
+
+        hf_taps shapes the HF-stage noise (None: no such noise); slope is the
+        pulse's time derivative for random jitter (None: no jitter).
+        """
         streams = prepared.streams
-        n = levels.size
-        # Victim signal plus its ISI: levels convolved with the symbol-spaced pulse.
-        received = oaconvolve(levels, pulse)[:n]
+        # What the transmitter sent: nominal levels, or RLM levels plus TX noise.
+        transmitted = prepared.transmitted[part]
+        n = transmitted.size
+        # Victim signal plus its ISI: transmitted levels convolved with the
+        # symbol-spaced pulse (which includes the channel, any echo and TX FFE).
+        received = oaconvolve(transmitted, pulse)[:n]
         # Input noise shaped by this candidate's CTLE and AFE. The first
         # noise_taps - 1 outputs use the extra innovations drawn for warm-up.
         noise_in = oaconvolve(streams[f"{part}_noise_in"], noise_taps)
         received = received + noise_in[noise_taps.size - 1 : noise_taps.size - 1 + n]
+        if hf_taps is not None:
+            # Noise from the HF stage's output, shaped by the later stages and the AFE.
+            noise_hf = oaconvolve(streams[f"{part}_noise_hf"], hf_taps)
+            received = received + noise_hf[hf_taps.size - 1 : hf_taps.size - 1 + n]
         # White noise added after the CTLE.
         received = received + streams[f"{part}_noise_post"]
         # Each crosstalk aggressor: its own symbols through its coupled pulse.
+        crosstalk = prepared.scenario.crosstalk
         for name, xt_pulse in crosstalk_pulses.items():
             aggressor_levels = symbols_to_levels(streams[f"{part}_{name}"]).astype(float)
-            received = received + oaconvolve(aggressor_levels, xt_pulse)[:n]
+            if xt_pulse.ndim == 1:
+                # Fixed phase: one convolution.
+                received = received + oaconvolve(aggressor_levels, xt_pulse)[:n]
+            else:
+                # Drifting phase: the aggressor's clock runs at a frequency offset.
+                offset = crosstalk.frequency_offset_ppm * 1e-6
+                received = received + drifting_crosstalk(aggressor_levels, xt_pulse, n, offset)
+        if slope is not None:
+            # Random jitter, to first order: sampling tau[n] UI late changes the
+            # sample by tau[n] times the signal's slope at the sampling instant.
+            # (Noise and crosstalk also move with the sampling instant; that term
+            # is a product of two small quantities and is neglected.)
+            signal_slope = oaconvolve(transmitted, slope)[:n]
+            received = received + streams[f"{part}_jitter"] * signal_slope
         return received
 
     def _eye_result(
@@ -847,18 +1217,46 @@ class CtleV2Evaluator:
         )
 
 
+def coarse_codes(codes) -> list[int]:
+    """The coarse-grid codes of one control: the fewest evenly spaced codes that
+    still let the one-step refinement reach every code.
+
+    The refinement measures codes within one step of the coarse winner, so
+    coarse codes at most three positions apart cover every code in between.
+    For n sorted codes that takes k = ceil((n - 1) / 3) + 1 codes, both ends
+    included, at positions i * (n - 1) // (k - 1):
+
+    * 5 codes (0..4): {0, 2, 4}, exactly v1's grid;
+    * 7 codes (-2..4, the Stage 1b stages): {-2, 1, 4};
+    * 1 code (a control with one setting): that code.
+    """
+    codes = sorted(set(int(code) for code in codes))
+    if not codes:
+        raise ValueError("a control needs at least one code")
+    n = len(codes)
+    # A single code (or two) is its own coarse grid.
+    if n <= 2:
+        return codes
+    # Fewest coarse codes with gaps of at most three positions.
+    k = -(-(n - 1) // 3) + 1
+    # Evenly spaced positions, both ends included (integer division rounds down).
+    return [codes[i * (n - 1) // (k - 1)] for i in range(k)]
+
+
 def coarse_to_fine_search_v2(
     evaluate: Callable[[CtleV2Candidate], CandidateEvaluationV2],
     catalog: tuple[CtleV2Candidate, ...],
 ) -> CoarseToFineResultV2:
     """Conventional baseline: a coarse grid, then one Chebyshev-distance-1 refinement.
 
-    Generalizes v1's ``coarse_to_fine_search`` to any number of controls. Each
-    control's codes {0, 2, 4} form the coarse grid (a control with a single
-    code keeps it), so the 125-candidate shelf-off catalog gives exactly v1's 27
-    coarse points and the 625-candidate catalog gives 81. The best coarse point
-    (highest minimum-eye SNR, ties broken by ID) is then refined by measuring every
-    candidate whose codes all differ from it by at most one.
+    Generalizes v1's ``coarse_to_fine_search`` to any number of controls and
+    codes. Each control's coarse codes come from coarse_codes: {0, 2, 4} for
+    five codes, so the 125-candidate shelf-off catalog gives exactly v1's 27
+    coarse points and the 625-candidate catalog gives 81; {-2, 1, 4} for the
+    seven codes of a Stage 1b stage, so the 1715-candidate catalog also gives
+    81. The best coarse point (highest minimum-eye SNR, ties broken by ID) is
+    then refined by measuring every candidate whose codes all differ from it
+    by at most one.
     """
     if not catalog:
         raise ValueError("catalog must not be empty")
@@ -868,10 +1266,10 @@ def coarse_to_fine_search_v2(
     n_controls = len(catalog[0].indices)
     # The codes that actually occur for each control.
     present = [sorted({candidate.indices[d] for candidate in catalog}) for d in range(n_controls)]
-    # Coarse codes per control: 0, 2 and 4 where available, otherwise all codes.
-    coarse_codes = [[code for code in (0, 2, 4) if code in codes] or codes for codes in present]
+    # Coarse codes per control (see coarse_codes).
+    grid = [coarse_codes(codes) for codes in present]
     # Coarse grid: candidates whose every code is a coarse code.
-    coarse = [c for c in catalog if all(c.indices[d] in coarse_codes[d] for d in range(n_controls))]
+    coarse = [c for c in catalog if all(c.indices[d] in grid[d] for d in range(n_controls))]
 
     def score_key(result: CandidateEvaluationV2):
         # Sort key for "best": highest SNR first, then the smallest ID.

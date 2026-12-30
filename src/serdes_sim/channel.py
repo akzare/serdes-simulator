@@ -105,6 +105,56 @@ def add_delayed_echo(
     return result
 
 
+def add_fractional_echoes(impulse, echoes, samples_per_ui: int) -> np.ndarray:
+    """Add scaled, delayed copies of a channel impulse response at any (fractional) delay.
+
+    echoes is a sequence of (rho, delay_ui) pairs. Each echo adds
+    rho * h(t - delay_ui), so the channel's frequency response becomes
+
+        H(f) * (1 + sum_k rho_k * exp(-j*2*pi*f*delay_k))      (f in cycles/UI).
+
+    The factor in brackets ripples with frequency. One echo dips to 1 - |rho|
+    every 1/delay cycles/UI (a notch where the echo arrives in antiphase); two
+    echoes in antiphase at the same frequency make a deeper notch. A delay that
+    is not a whole number of samples is applied as that phase factor in the
+    frequency domain (band-limited interpolation). The FFT grid is long enough
+    that the delayed copies do not wrap around. The result is longer than the
+    input by the longest delay, rounded up to whole samples.
+    """
+    h = np.asarray(impulse, dtype=float)
+    # Validate: a finite 1-D impulse and a positive integer oversampling.
+    if h.ndim != 1 or h.size == 0 or not np.isfinite(h).all():
+        raise ValueError("impulse must be a non-empty finite 1-D array")
+    if (
+        isinstance(samples_per_ui, bool)
+        or not isinstance(samples_per_ui, (int, np.integer))
+        or samples_per_ui < 1
+    ):
+        raise ValueError("samples_per_ui must be a positive integer")
+    echoes = [(float(rho), float(delay)) for rho, delay in echoes]
+    # Every echo must be weaker than the direct path and arrive after it.
+    for rho, delay in echoes:
+        if not np.isfinite((rho, delay)).all() or abs(rho) >= 1 or delay <= 0:
+            raise ValueError("each echo needs a finite rho with abs(rho) < 1 and a positive delay")
+    # No echo: the channel is unchanged.
+    if not echoes:
+        return h.copy()
+    # Output length: the impulse plus the longest delay, in whole samples.
+    longest = max(delay for _, delay in echoes)
+    n_out = h.size + int(np.ceil(longest * samples_per_ui))
+    # FFT length: a power of two with at least 2 UI of extra room, so neither the
+    # delayed copies nor the small interpolation ripple of a fractional delay wrap around.
+    n_fft = 1 << int(np.ceil(np.log2(n_out + 2 * samples_per_ui)))
+    # Frequencies of the one-sided FFT grid, in cycles/UI.
+    frequencies = np.fft.rfftfreq(n_fft, d=1.0 / samples_per_ui)
+    # The echo factor 1 + sum rho * exp(-j 2 pi f delay).
+    factor = np.ones(frequencies.size, dtype=complex)
+    for rho, delay in echoes:
+        factor = factor + rho * np.exp(-2j * np.pi * frequencies * delay)
+    # Multiply the channel's spectrum by the factor and go back to time (a real response).
+    return np.fft.irfft(np.fft.rfft(h, n_fft) * factor, n_fft)[:n_out]
+
+
 def isi_ratio_vs_phase(impulse, samples_per_ui: int, n_pre: int = 2, n_post: int = 30) -> np.ndarray:
     """ISI-to-main-cursor ratio for every sampling phase (0 .. samples_per_ui - 1).
 
