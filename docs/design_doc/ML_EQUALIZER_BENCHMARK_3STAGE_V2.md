@@ -1,13 +1,21 @@
-# Three-stage CTLE benchmark V2 (Stage 1a)
+# Three-stage CTLE benchmark V2 (Stages 1a and 1b)
 
 ## Status and scope
 
-This document defines benchmark profile `ml-equalizer-3stage-sim-v2`, Stage 1a
-of the [V2 plan](ML_EQUALIZER_V2_PLAN.md). It changes the receiver model of
+This document defines two benchmark profiles of the
+[V2 plan](ML_EQUALIZER_V2_PLAN.md):
+
+| Profile | Stage | Content |
+|---|---|---|
+| `ml-equalizer-3stage-sim-v2` | 1a | The receiver model below and the 625-candidate catalog |
+| `ml-equalizer-3stage-sim-v2b` | 1b | Stage 1a plus the rest of the plan's section 5.1 and a 1,715-candidate catalog ([Stage 1b profile](#stage-1b-profile-ml-equalizer-3stage-sim-v2b)) |
+
+Stage 1a changes the receiver model of
 [benchmark V1](ML_EQUALIZER_BENCHMARK_3STAGE_V1.md) where the
-[V1 audit](ML_EQUALIZER_V1_AUDIT.md) found modeling gaps. It also adds a
+[V1 audit](ML_EQUALIZER_V1_AUDIT.md) found modeling gaps. Each stage has a
 diagnostic that answers one question before any ML work: **does the CTLE
-choice matter?**
+choice matter?** Every Stage 1b term has an "off" default, and with all of
+them off the evaluator gives exactly the Stage 1a numbers.
 
 V1 stays unchanged and reproducible. Its code (`ctle_benchmark.py`,
 `ctle_cascade.py`) and its Phase 2–5 datasets and models are not touched. V2
@@ -15,9 +23,13 @@ lives in new modules:
 
 | Module | Content |
 |---|---|
-| `serdes_sim.ctle_cascade_v2` | 625-candidate catalog, shelf stage, AFE, frequency-domain filtering |
-| `serdes_sim.ctle_benchmark_v2` | Receiver profiles, crosstalk, clock recovery, candidate evaluator, coarse-to-fine |
+| `serdes_sim.ctle_cascade_v2` | 625- and 1,715-candidate catalogs, shelf stage, AFE, PVT corners, frequency-domain filtering |
+| `serdes_sim.ctle_benchmark_v2` | Receiver profiles, crosstalk, clock recovery, Stage 1b impairments, candidate evaluator, coarse-to-fine |
 | `serdes_sim.ctle_v2_diagnostic` | Stage 1a diagnostic command |
+| `serdes_sim.ctle_v2_analysis` | Analysis of a finished Stage 1a run |
+| `serdes_sim.ctle_v2_range_probe` | Catalog-range probe (it led to the 1,715-candidate catalog) |
+| `serdes_sim.ctle_v2b_diagnostic` | Stage 1b diagnostic command |
+| `serdes_sim.ctle_v2b_analysis` | Analysis of a finished Stage 1b run (one folder, or the folders of a run split by profile) |
 
 Like V1, every block is a behavioral, linear model. None of it is a
 transistor-level design, a device codebook or a CMIS compliance test.
@@ -206,7 +218,8 @@ strictly increasing.
 Random streams come from `SeedSequence((seed, 2, round(1000*loss_db),
 round(1000*skin_fraction), round(1e4*sigma_in), round(1e4*sigma_post)))`, with
 ten named children (victim symbols, input noise, post noise, NEXT and FEXT
-symbols, for training and for measurement). Every candidate and every profile
+symbols, for training and for measurement; Stage 1b appends six more, see
+its random streams). Every candidate and every profile
 of a scenario uses the same streams (common random numbers). Crosstalk and
 echo are not part of the seed, so scenarios that differ only in crosstalk
 share their victim and noise streams, which makes their comparison paired.
@@ -216,7 +229,8 @@ share their victim and noise streams, which makes their comparison paired.
 The V1 search, generalized to any number of controls:
 
 1. Coarse grid: codes {0, 2, 4} for every control. That is 27 points for the
-   125-candidate catalog (exactly V1's grid) and 81 for 625.
+   125-candidate catalog (exactly V1's grid) and 81 for 625. (The seven-code
+   stages of Stage 1b use {−2, 1, 4}; see the Stage 1b catalog.)
 2. Refinement: every candidate whose codes all differ by at most 1 from the
    best coarse point (Chebyshev distance ≤ 1).
 3. Select the best measured candidate; break exact ties by candidate ID.
@@ -315,17 +329,289 @@ runs the adaptive trainer, about 15 times slower.
 With `ls`, one candidate takes about 40 ms, so the 60,000 evaluations
 (4 profiles × 24 scenarios × 625 candidates) take about 40 CPU-minutes.
 
-## Deferred to Stage 1b
+## Stage 1b profile (`ml-equalizer-3stage-sim-v2b`)
 
-These parts of the V2 plan's Stage 1 are not in this profile yet:
+Stage 1b adds the parts of the V2 plan's section 5.1 that Stage 1a left out,
+and widens the catalog as the catalog-range probe suggested. Each new term is
+a field of `CtleScenarioV2` (or of `CrosstalkImpairment`) whose default is
+"off", so a scenario that does not set it is exactly the Stage 1a scenario,
+bit for bit.
 
-- 1–2 reflections at fractional-UI delays, including resonant notches;
-- TX FFE presets and level mismatch (RLM);
-- σ_HF, the noise injected at the high-frequency stage's output;
-- TX noise at a given SNR_TX;
-- an aggressor clock-frequency offset (the aggressor phase is fixed at
-  0.37 UI here);
-- random jitter and PVT variation of the CTLE poles and zeros.
+| Term | Scenario field | Default (off) | Model |
+|---|---|---|---|
+| Reflections at any delay | `reflections` | `()` | Copies of the channel response, scaled by `rho` and delayed by `delay_ui` (fractions of a UI allowed) |
+| TX FFE | `transmitter.ffe_pre`, `.ffe_post` | 0, 0 | 3-tap FIR; the main tap is 1 − abs(pre) − abs(post) |
+| Level mismatch (RLM) | `transmitter.rlm` | 1.0 | Inner levels sent at −rlm and +rlm |
+| TX noise | `transmitter.snr_db` | None | White noise on every transmitted symbol, SNR_TX below the level power |
+| Noise at the HF stage's output | `sigma_hf` | 0 | White noise that passes the later stages and the AFE |
+| Aggressor clock offset | `crosstalk.frequency_offset_ppm` | 0 | The aggressors' sampling phase drifts and slips |
+| Random jitter | `jitter_rms_ui` | 0 | First-order sampling-time error |
+| PVT corner | `corner` | None | Scales the zeros, poles and AFE bandwidth of every candidate |
+
+### Signal model
+
+```mermaid
+flowchart LR
+    S["PAM4 symbols"] --> TX["TX: levels -3, -rlm, +rlm, +3<br/>+ TX noise, then 3-tap FFE"]
+    TX --> CH["Lossy channel<br/>+ reflections"]
+    CH --> A1(("+"))
+    XT["sigma_in, NEXT, FEXT<br/>(aggressor clocks may drift)"] --> A1
+    A1 --> H["High CTLE<br/>(HF stage)"]
+    H --> A2(("+"))
+    HF["sigma_HF"] --> A2
+    A2 --> M["Mid CTLE"] --> L["Low CTLE"] --> SH["Shelf"] --> AFE["AFE"]
+    AFE --> A3(("+"))
+    PN["sigma_post"] --> A3
+    A3 --> SM["Sampler<br/>(+ random jitter)"] --> EQ["FFE (+ DFE)"] --> SL["Slicer"]
+```
+
+A PVT corner scales the zeros and poles of the shelf and of the three CTLE
+stages, and the AFE bandwidth. The receiver trains on, and slices, the
+nominal levels −3, −1, +1, +3, whatever the transmitter sent.
+
+The stages are linear, so their order does not change the signal. It only
+decides which stages shape noise that is generated inside the chain. As in
+published three-stage CTLEs, the high-frequency (HF) stage comes first, so
+σ_HF passes the mid stage, the low stage, the shelf and the AFE, but not the
+HF stage itself.
+
+### Catalog: 1,715 candidates
+
+Every stage gets two codes below code 0, with more peaking: its zero ladder
+continues downward with its average step, and the poles stay those of code 0.
+Codes 0–4 are exactly the V1 settings, and the shelf keeps its five codes.
+That gives 5 × 7 × 7 × 7 = 1,715 candidates with IDs such as
+`ctle-S2-L-2-M1-H4`.
+
+| Stage | Poles fp1, fp2 | Zero at code −2, −1, 0, 1, 2, 3, 4 (cycles/UI) |
+|---|---|---|
+| Low | 0.15, 0.60 | 0.055, 0.0625, 0.070, 0.078, 0.085, 0.093, 0.100 |
+| Mid | 0.35, 1.00 | 0.105, 0.1225, 0.140, 0.158, 0.175, 0.193, 0.210 |
+| High | 0.70, 1.50 | 0.210, 0.245, 0.280, 0.315, 0.350, 0.385, 0.420 |
+
+- **Nested catalogs:** the candidates with every stage code in 0–4 are the
+  625-candidate catalog, in its own order; with the shelf off as well, they
+  are the 125-candidate V1 catalog.
+- **V1 reference:** `ctle-S0-L2-M2-H2`, unchanged.
+- **Catalog center:** `ctle-S2-L1-M1-H1` (the middle of −2..4 is code 1).
+- **Model descriptors:** `normalized_controls` continue the V1 scale below 0
+  (−0.25 per code below code 0).
+- **Coarse-to-fine:** each control's coarse codes are the fewest evenly spaced
+  codes, both ends included, that leave at most two codes between two coarse
+  codes: {0, 2, 4} for five codes (as in Stage 1a) and {−2, 1, 4} for seven.
+  The one-step refinement then reaches every code. The 1,715-candidate catalog
+  also has 81 coarse points (3 shelf × 3 × 3 × 3 stage codes).
+
+### Reflections
+
+`FractionalEcho(rho, delay_ui)` adds `rho * h(t - delay_ui)` to the channel
+response `h`. The delay can be any number of UI, so the channel response is
+multiplied by
+
+```text
+1 + sum_k rho_k * exp(-j*2*pi*f*delay_k)        (f in cycles/UI)
+```
+
+This is applied on an FFT grid long enough that the delayed copies do not
+wrap around. One echo dips to `1 − |rho|` every `1/delay` cycles/UI; two
+echoes in antiphase at the same frequency make a deeper notch. Every delay
+must be shorter than the 256-UI channel window. The V1 integer-UI `echo` and
+`reflections` cannot be used together.
+
+### Transmitter: FFE, RLM and TX noise
+
+`TransmitterImpairment(ffe_pre, ffe_post, rlm, snr_db)`:
+
+- **FFE:** symbol slot n sends `pre * a[n+1] + main * a[n] + post * a[n-1]`,
+  with `main = 1 − |pre| − |post|` (`tx.three_tap_tx`: the peak swing is
+  fixed). It is applied to the channel response as
+  `pre * h(t) + main * h(t − T) + post * h(t − 2T)`, which is the FFE with a
+  one-UI delay (a causal FFE must wait one UI for the next symbol). FEXT
+  couples along the same line, so it includes the FFE; NEXT does not.
+- **RLM:** the transmitted levels are −3, −rlm, +rlm, +3. The middle eye is
+  then rlm times its nominal height, as with COM's RLM factor. Planning range
+  0.92–1.0.
+- **TX noise:** a white Gaussian value is added to every transmitted symbol,
+  with `sigma = sqrt(mean(level**2)) * 10**(−SNR_TX/20)` over the four
+  transmitted levels. It reaches the sampler through the same pulse response
+  as the signal, FFE included, as in COM. Planning range 29–33 dB.
+
+### σ_HF: noise at the HF stage's output
+
+White noise of std `sigma_hf` per oversampled sample, generated at the output
+of the high-frequency stage. It is shaped like the input noise (a
+minimum-phase FIR of its folded PSD), but with the response of the shelf,
+low stage, mid stage and AFE only, so the HF stage's own peaking does not
+amplify it. Two candidates that differ only in the high-stage code shape it
+identically. Like `sigma_in`, it is declared as an rms after the AFE alone and
+converted with `input_noise_sigma`.
+
+### Aggressor clock offset
+
+With `frequency_offset_ppm` ≠ 0, the aggressors' clock runs that many parts
+per million faster (or slower, if negative) than the victim's. Their sampling
+phase starts at `phase_offset_ui` (0.37 UI) and moves by `ppm × 1e-6` UI per
+symbol, so it passes through every phase. Each time it crosses a whole UI,
+the aggressor slips by one symbol. For every candidate the evaluator builds a
+table of the aggressor's symbol-spaced pulse at each 1/64-UI phase step (row 0
+is the fixed-phase pulse) and convolves the aggressor's symbols with the row
+of the current phase, in runs of equal phase. A faster aggressor clock sends
+more symbols, so `ceil(offset × n) + 2` extra aggressor symbols are drawn,
+only when the offset is not 0.
+
+### Random jitter
+
+The sampling instant of symbol n is `tau[n]` UI late, Gaussian with rms
+`jitter_rms_ui` (at most 0.1 UI). To first order the sample changes by
+`tau[n]` times the slope of the received signal:
+
+```text
+rx[n] += tau[n] * sum_k a[n−k] * slope[k]
+```
+
+The slope is the pulse's central difference over one 1/64-UI step on each
+side (`pulse_slope`). The jitter also moves the sampling instant of the noise
+and the crosstalk; that term is a product of two small quantities and is
+neglected.
+
+### PVT corners
+
+`CtleCorner(zero_scale, pole_scale, parasitic_scale, afe_scale)` multiplies
+one kind of frequency of every candidate:
+
+| Scale | Multiplies | Planning range |
+|---|---|---|
+| `zero_scale` | Each CTLE stage's zero, and the shelf's zero and pole together (its depth is a resistor ratio, which tracks) | 0.88–1.12 |
+| `pole_scale` | Each CTLE stage's first pole fp1 | 0.88–1.12 |
+| `parasitic_scale` | Each CTLE stage's second (parasitic) pole fp2 | 0.80–1.10 |
+| `afe_scale` | The AFE bandwidth | 0.90–1.10 |
+
+Equal scales move the whole response along the frequency axis; unequal zero
+and pole scales also change the peaking (the plan's "peaking-Q change"). All
+scales 1.0 give exactly the nominal response. Scales must be within 0.5–2.0,
+and every stage must keep `fz < fp1 < fp2` in the corner. The noise and
+crosstalk levels stay declared with the nominal AFE.
+
+### Random streams
+
+`prepare` spawns 16 named `SeedSequence` children: the ten Stage 1a streams,
+in the same order, then six new ones (HF noise, TX noise and jitter, for
+training and for measurement). The first ten children, and so every Stage 1a
+stream, are unchanged. A new stream is drawn only when its term is on. The new
+terms are not part of the seed entropy, so a scenario with a Stage 1b term
+shares the victim symbols, noise and aggressor symbols of the same scenario
+without it: their comparison is paired.
+
+## Stage 1b diagnostic
+
+`python -m serdes_sim.ctle_v2b_diagnostic` measures all 1,715 candidates for
+every profile in each of 72 declared scenarios
+(`v2-stage1b-diagnostic-v1`). The 625- and 125-candidate catalogs are parts of
+the same measurements. Commands are in
+[`ML_EQUALIZER_COMMANDS.md`](ML_EQUALIZER_COMMANDS.md).
+
+### Scenario families
+
+| Family | Scenarios | IDs | Content |
+|---|---|---|---|
+| `base` | 24 | Stage 1a IDs | The Stage 1a grid, every Stage 1b term off. Its 625-candidate part reproduces a Stage 1a run exactly (`--check-against`). |
+| `extended` | 24 | `ext-<Stage 1a ID>` | The same 24 scenarios with the terms every link has: SNR_TX 31 dB, RLM 0.96, σ_HF 1.4 mV, random jitter 0.01 UI rms and, where there is crosstalk, aggressors 100 ppm off the victim's clock. No reflections, TX FFE or PVT corner. |
+| `stress` | 24 | `stress-<variant>-<center ID>` | One term at a time, at a stronger value, on two base scenarios (the centers) |
+
+The extended values are the middle of the plan's ranges: SNR_TX 29–33 dB,
+RLM 0.92–1.0, random jitter 0–0.02 UI. For σ_HF, Aggarwal (section 4.3)
+reports 1.4 mV rms of integrated input-referred CTLE noise, most of it from
+the HF stage. ±100 ppm is the Ethernet clock tolerance.
+
+The stress centers are `loss-12-skin-065-noise-low-xt-icn3` and
+`loss-28-skin-065-noise-low-xt-icn3` (low and high loss, the larger skin
+share, low noise, 3 mV crosstalk so the drift variant applies). The twelve
+variants:
+
+| Variant | Term |
+|---|---|
+| `refl-echo` | One echo, rho 0.05 at 7.4 UI: beyond the equalizer span of P1 (4 post-cursor FFE taps) and P4 (2 post-cursor FFE taps plus 4 DFE taps), inside the FFE span of P2 (8 post-cursor taps) and P3 (12) |
+| `refl-notch` | Two echoes, rho 0.10 at 10/3 and 50/9 UI: a −1.9 dB notch at 0.45 cycles/UI |
+| `tx-ffe-mild` | TX FFE pre-cursor −0.05, post-cursor −0.10 |
+| `tx-ffe-strong` | TX FFE pre-cursor −0.10, post-cursor −0.20 |
+| `rlm` | RLM 0.92 (COM's value) |
+| `tx-noise` | SNR_TX 29 dB |
+| `hf-noise` | σ_HF 3 mV rms |
+| `xt-drift` | Aggressor clocks 100 ppm off the victim's |
+| `rj` | Random jitter 0.02 UI rms |
+| `pvt-slow` | Zeros and poles × 0.88, parasitic poles × 0.80, AFE × 0.90 |
+| `pvt-fast` | Zeros and poles × 1.12, parasitic poles × 1.10, AFE × 1.10 |
+| `pvt-peaking` | Zeros × 0.94, first poles × 1.06 (more peaking) |
+
+An uncancelled echo of amplitude rho limits a PAM4 eye SNR to about
+0.2 / rho² (19 dB for rho 0.05), so the reflection values stay well below the
+plan's upper limit of 0.15.
+
+### Metrics
+
+Per profile, family, catalog (125, 625 and 1,715) and scenario, the Stage 1a
+metrics: oracle headroom over `ctle-S0-L2-M2-H2` and over the catalog center,
+best-constant regret (the constant is chosen per family and catalog, on the
+scenarios it is scored on, so it is optimistic), near ties, coarse-to-fine
+regret and evaluations, and failures. In addition:
+
+- **Range benefit:** the 1,715 oracle minus the 625 oracle (the extended
+  stage codes' gain), and how often the best candidate uses code −2, the new
+  edge, in each stage.
+- **Shelf benefit:** the 625 oracle minus the 125 oracle.
+- **Paired changes:** each extended scenario minus its base scenario, and each
+  stress variant minus its center: best SNR, reference SNR and headroom
+  (1,715 catalog), and whether the best candidate changes.
+
+### Gate
+
+Stage 1b passes if at least one profile has a mean oracle headroom over
+`ctle-S0-L2-M2-H2` of at least 0.5 dB with the 1,715-candidate catalog in the
+`extended` family: the Stage 1a gate, rerun on the extended profile (V2 plan,
+section 9). The 125 and 625 values and the other families are reported next
+to it. The gate never removes a scenario.
+
+### Outputs
+
+The Stage 1a files, with these changes:
+
+| File | Content |
+|---|---|
+| `manifest.json` | Stage 1a fields plus each scenario's family, variant, base scenario and Stage 1b terms, the extended and stress definitions, and the zeros and poles of every stage code |
+| `candidate_scores.csv` | Stage 1a columns plus `family` and `in_625_catalog` |
+| `scenario_summary.csv` | One row per profile, scenario and catalog (125, 625, 1,715), plus `family`, `variant`, `base_id`, the oracle's stage codes and the range benefit |
+| `summary.json` | Statistics per profile, family and catalog, paired changes, stress effects, the gate and the consistency check |
+| `report.md` | The gate, the consistency check and the main tables, readable |
+
+### Run time
+
+72 scenarios × 4 profiles × 1,715 candidates is 493,920 evaluations. On one
+core an evaluation takes 25–90 ms with the `ls` trainer (more for P4 at high
+loss, and with the extended terms), about 7 CPU-hours in all. Each parallel
+worker runs slower than a single process (about half the speed with 6
+workers on an 8-thread machine), so there the run takes about 2–3 hours with
+the default 7 workers. Results stay in memory
+without their LTP histograms (about 0.6 KB per evaluation, 0.3 GB in all) and
+are written at the end.
+
+### Analysis
+
+`python -m serdes_sim.ctle_v2b_analysis` (`v2-stage1b-analysis-v1`) reads a
+finished run, or the folders of a run split by profile, and measures nothing.
+It writes `analysis.md` and `analysis.json` with nine checks: the gate
+recomputed, pass or fail at the 11 dB floor, timing shifts of the best
+candidates, the regret of a stale choice, catalog edges, the score surface
+near the best candidate, fixed-setting baselines (in sample and leave one
+out), coarse-to-fine against the plan's quality bar, and the extended-minus-base
+changes. The sections and commands are in
+[ML_EQUALIZER_COMMANDS.md](ML_EQUALIZER_COMMANDS.md).
+
+`python examples/ml_results_figure.py` draws the README figure from the same
+analysis: the gate's headroom per profile and catalog, and the mean regret of
+the reference CTLE, the leave-one-out constant and loss table, and
+coarse-to-fine, all in the `extended` family.
+
+## Out of scope
 
 ADC quantization, clipping, CDR loop dynamics and nonlinear blocks remain out
 of scope, as in V1.

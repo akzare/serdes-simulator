@@ -54,8 +54,7 @@ import json
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import asdict, dataclass
-from itertools import product
+from dataclasses import asdict
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -69,8 +68,11 @@ from .ctle_benchmark_v2 import (
     CtleScenarioV2,
     CtleV2Evaluator,
 )
-from .ctle_cascade import CtleStageSetting, ThreeStageCtle
-from .ctle_cascade_v2 import DEFAULT_SHELF_ZERO, CtleV2Candidate, ctle_v2_catalog
+from .ctle_cascade import CtleStageSetting
+from . import ctle_cascade_v2
+# ExtendedStageSetting is imported so that it stays available here (for example
+# as ctle_v2_range_probe.ExtendedStageSetting); it is defined in ctle_cascade_v2.
+from .ctle_cascade_v2 import DEFAULT_SHELF_ZERO, CtleV2Candidate, ExtendedStageSetting, ctle_v2_catalog
 from .ctle_v2_analysis import (
     CONTROL_NAMES,
     DEFAULT_OPERATIONAL_FLOOR_DB,
@@ -119,31 +121,10 @@ REPORT_NAME = "report.md"
 Measure = Callable[[str, CtleScenarioV2, CtleBenchmarkV2Config, int], Sequence[CandidateEvaluationV2]]
 
 
-@dataclass(frozen=True)
-class ExtendedStageSetting(CtleStageSetting):
-    """A stage setting below code 0: more peaking than any v1 setting of that stage.
-
-    The same fields as CtleStageSetting (code, zero and two poles, in
-    cycles/UI), but the code is negative: -1 is one zero step below code 0,
-    -2 two steps. Because it is a subclass, the v2 receiver response and the
-    candidate IDs (for example ctle-S1-L-2-M0-H3) work without any change.
-    """
-
-    def __post_init__(self) -> None:
-        # Only negative codes: codes 0..4 are the v1 settings, which stay CtleStageSetting
-        # objects. (The parent check is replaced, because it rejects every negative code.)
-        if isinstance(self.index, bool) or not isinstance(self.index, int) or self.index >= 0:
-            raise ValueError("an extended stage setting needs a negative integer code")
-        # NaN or infinite frequencies would silently break the filters.
-        if not np.isfinite((self.fz, self.fp1, self.fp2)).all():
-            raise ValueError("CTLE frequencies must be finite")
-        # The zero comes first, then the two poles: that shape gives peaking. A ladder
-        # extended too far would push the zero to 0 Hz or below, which this rejects.
-        if not 0 < self.fz < self.fp1 < self.fp2:
-            raise ValueError("CTLE frequencies must satisfy 0 < fz < fp1 < fp2")
-
-
 # ------------------------------------------------------------------- catalog
+# The extension rule itself (ExtendedStageSetting, extended_stage_settings) lives
+# in ctle_cascade_v2, because the Stage 1b catalog uses the same settings. The
+# functions below keep the probe's own interface on top of it.
 def v2_settings(shelf_zero: float = DEFAULT_SHELF_ZERO) -> dict[str, tuple]:
     """The settings of each control in the v2 catalog, by code from 0 up: shelf, low, mid, high.
 
@@ -169,23 +150,17 @@ def extended_stage_settings(settings: Sequence[CtleStageSetting], extra_codes: i
     The new zeros continue the v1 ladder downward with its average step,
     (last zero - first zero) / (number of steps); the poles stay the same.
     Returned from the strongest code (-extra_codes) to the weakest one (4).
+    The probe needs at least one extra code; the rule itself is
+    ctle_cascade_v2.extended_stage_settings.
     """
-    # At least one extra code; booleans would pass as 0 or 1, so they are rejected.
+    _check_extra_codes(extra_codes)
+    return ctle_cascade_v2.extended_stage_settings(settings, extra_codes)
+
+
+def _check_extra_codes(extra_codes: int) -> None:
+    """Reject anything but a positive integer number of extra codes (booleans included)."""
     if isinstance(extra_codes, bool) or not isinstance(extra_codes, int) or extra_codes < 1:
         raise ValueError("extra_codes must be a positive integer")
-    settings = tuple(settings)
-    # The ladder must be one stage's codes 0, 1, 2, ... in order, with at least one step.
-    if len(settings) < 2 or [setting.index for setting in settings] != list(range(len(settings))):
-        raise ValueError("settings must be the codes 0, 1, 2, ... of one stage, in order")
-    first = settings[0]
-    # Average zero step of the ladder in cycles/UI (0.0075 for the v1 low stage).
-    step = (settings[-1].fz - first.fz) / (len(settings) - 1)
-    # Code -k sits k steps below code 0, with code 0's poles; the strongest code comes first.
-    extension = tuple(
-        ExtendedStageSetting(-k, first.fz - k * step, first.fp1, first.fp2) for k in range(extra_codes, 0, -1)
-    )
-    # The unchanged settings follow, so codes 0..4 are the exact v1 objects.
-    return extension + settings
 
 
 def range_probe_catalog(
@@ -197,16 +172,11 @@ def range_probe_catalog(
     Order: shelf code first, then low, mid and high, each from its strongest
     code to its weakest. That is 5 x (5 + extra_codes)**3 candidates, 1715 with
     2 extra codes. The candidates with no stage below code 0 are the v2
-    catalog, in the v2 catalog's own order.
+    catalog, in the v2 catalog's own order. With 2 extra codes this is exactly
+    the Stage 1b catalog, because both come from ctle_v2_catalog.
     """
-    settings = v2_settings(shelf_zero)
-    # The three stages, each extended below code 0.
-    stages = [extended_stage_settings(settings[name], extra_codes) for name in STAGE_NAMES]
-    # Every combination; the shelf changes slowest, the high stage fastest.
-    return tuple(
-        CtleV2Candidate(shelf, ThreeStageCtle(low, mid, high))
-        for shelf, low, mid, high in product(settings["shelf"], *stages)
-    )
+    _check_extra_codes(extra_codes)
+    return ctle_v2_catalog(shelf_zero, extra_codes=extra_codes)
 
 
 def is_v2_candidate(candidate: CtleV2Candidate) -> bool:

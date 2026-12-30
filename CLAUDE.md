@@ -1,0 +1,215 @@
+# CLAUDE.md: serdes-simulator
+
+Context for Claude Code sessions in this repository. Durable rules come first.
+The dated status snapshot at the end goes stale, so check it against `git log`
+and the design docs.
+
+## The project
+
+- `src/serdes_sim/` is a behavioral PAM4 SerDes simulator: channel, TX, CTLE,
+  FFE/DFE, clock-recovery proxies, eye and SNR metrics. On top of it sits an
+  ML-equalizer research track. Its goal is to pick a CTLE setting from a short
+  observation instead of searching the whole catalog.
+- **V1 (Phases 1–5) is finished and frozen.** The files are `ctle_cascade.py`,
+  `ctle_benchmark.py`, `ctle_dataset.py`, `ctle_ranker.py` and
+  `ctle_test_eval.py`. Saved datasets and models depend on them, so never
+  change their behavior.
+- **V2** follows `docs/design_doc/ML_EQUALIZER_V2_PLAN.md`: physics first, and ML
+  only if a headroom gate passes. There is one small PR per stage, and each
+  stage has an exit gate (plan §9). The V2 modules:
+
+  | Module | Content |
+  |---|---|
+  | `ctle_cascade_v2.py` | Catalogs (625 and 1,715: shelf plus three stages), AFE, PVT corners, frequency-domain filtering |
+  | `ctle_benchmark_v2.py` | Receiver profiles P1–P4, crosstalk, clock rules, Stage 1b impairments, candidate evaluator, coarse-to-fine |
+  | `ctle_v2_diagnostic.py` | Stage 1a diagnostic and gate |
+  | `ctle_v2_analysis.py` | Reusable analysis of a Stage 1a diagnostic run |
+  | `ctle_v2_range_probe.py` | Catalog-range probe: do the stages need more peaking? |
+  | `ctle_v2b_diagnostic.py` | Stage 1b diagnostic and gate (three scenario families, 1,715 candidates) |
+  | `ctle_v2b_analysis.py` | Reusable analysis of a Stage 1b run (one folder or a run split by profile) |
+
+- Read these first, all in `docs/design_doc/`:
+  - `ML_EQUALIZER_V2_PLAN.md`
+  - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the exact V2 model
+  - `ML_EQUALIZER_COMMANDS.md`: every run command
+  - `PAM4_SERDES_REFERENCE_NOTES.md`: a summary of the reference PDFs
+  - `ML_EQUALIZER_V1_AUDIT.md`
+  - `ML_EQUALIZER_PROPOSAL.md`: the idea, hypotheses, rules and status
+- The README leads with the ML track (title "SerDes-ML"); the DSP library
+  and tutorials follow. Its audience is SerDes DSP, front-end and
+  link-training engineers, and it must stay clear to a newcomer: simple
+  English, and every term (P1–P4, eye SNR, regret, ...) defined before it is
+  used. It names no companies and claims nothing beyond the measured
+  simulation results. Its top figure is drawn by
+  `examples/ml_results_figure.py` from the Stage 1b run (tested in
+  `tests/test_ml_results_figure.py`).
+
+## Working rules from the user
+
+1. **The user runs data commands; Claude does not.** This covers dataset
+   generation, diagnostics, probes, training and evaluation, which write under
+   `data/`.
+   - When the code is done, document the commands for that version in
+     `docs/design_doc/ML_EQUALIZER_COMMANDS.md`, for both PowerShell and WSL.
+   - Then ask the user to run them, and analyze the outputs when they ask.
+   - Unit tests and tiny development probes are fine to run.
+2. **Never write into `data/`.** Write analysis outputs to a scratch directory;
+   the tools take `--output`.
+3. **Code must be readable line by line.** The user asked for this twice; see
+   Code style.
+4. **Create a new branch before starting a stage**, so its changes can be
+   committed, pushed and opened as a PR.
+5. **Documents**: concise, crystal clear, simple English, no dense text. Use
+   tables and Mermaid diagrams where they help the reader. Stay exact: check
+   every number against the code or the saved results.
+
+## Code style
+
+- **Comments.** Every Python file you create or change gets:
+  - a module docstring;
+  - a docstring for each function and class (purpose, arguments, units);
+  - a clear comment on nearly every statement or small block, saying what it
+    does, why, and in which units.
+
+  Tests too: say what each test checks and why. Prefer simple, explicit steps
+  over clever one-liners, so every line can be explained.
+- **Settings and results** are frozen dataclasses. Validate them in
+  `__post_init__` with clear `ValueError` messages. Reject `bool` where an
+  integer is expected, and reject NaN and infinity.
+- **Python versions.** Code must run on Python 3.10 and 3.12 (the CI matrix,
+  `.github/workflows/tests.yml`).
+  - Use `from __future__ import annotations`.
+  - Use no syntax or standard-library API newer than 3.10.
+  - Quick syntax check: `ast.parse(source, feature_version=(3, 10))`.
+- **Command-line tools** follow the existing pattern:
+  - `main(argv)` with argparse;
+  - `--quick` for a smoke run;
+  - refuse an existing output directory;
+  - write `manifest.json` (versions, settings, scenario definitions) next to
+    the results, plus a readable `report.md`;
+  - make the measuring function injectable (`measure=`) so tests can fake it.
+- **Every change updates its docs**: the benchmark doc, the commands doc and
+  `CHANGELOG.md` (Unreleased). After a stage's results, also update the
+  README's "Results so far" and the proposal's status.
+
+## Modeling conventions (V2)
+
+- **Units.** Time is in UI. Frequency is in cycles/UI (Nyquist is 0.5).
+  Signals are in PAM4 level units (levels −3, −1, +1, +3). The launch is
+  800 mV peak to peak, so one level unit is 133.3 mV. Waveforms use 16 samples
+  per UI; clock recovery uses 64.
+- **Versioning.** Changing any of these changes the benchmark and needs a new
+  version ID:
+  - the catalog;
+  - a coupling model;
+  - a clock rule;
+  - an evaluator default.
+
+  Every output records `BENCHMARK_ID_*` and `*_VERSION`. Old versions must stay
+  reproducible: a new model term gets a default that reproduces the old results
+  bit for bit.
+- **Determinism.**
+  - The evaluator is deterministic, and `evaluate` consumes no random numbers.
+  - All randomness comes from named `SeedSequence` children created in
+    `prepare`. Append new named streams at the end of the list, so the existing
+    streams stay identical.
+  - All candidates of a scenario share its streams (common random numbers).
+    That is why coarse-to-fine can be replayed exactly on stored measurements.
+- **Candidates.**
+  - IDs have the form `ctle-S{s}-L{l}-M{m}-H{h}`.
+  - In each stage, code 0 is the lowest zero, which gives the most peaking.
+  - The reference CTLE is `ctle-S0-L2-M2-H2`. The catalog center is
+    `ctle-S2-L2-M2-H2` (625 candidates) or `ctle-S2-L1-M1-H1` (1,715).
+- **Score.** The score is the CMIS minimum eye SNR in dB. Analyses use 11 dB
+  as the operational floor (pre-FEC BER about 1.5e-4).
+- **Trainers.** Diagnostics default to the converged least-squares (`ls`)
+  trainer. NLMS is the label definition; the NLMS label for P4 is an open
+  Stage 3 item.
+- **v1 and v2 stay in separate modules.** That is the recommendation. The user
+  asked about merging them and has not decided.
+
+## Environment and tests
+
+- Claude edits on Windows (PowerShell). The user runs long jobs in WSL with its
+  own `.venv` (`python3 -m ...`); see "Environment setup" in
+  `ML_EQUALIZER_COMMANDS.md`.
+- Full suite: `python -m pytest -q`. It takes 6–7 minutes; on 2026-12-30
+  (with the Stage 1b analysis) the result was 423 passed, 1 skipped.
+- Windows quirks:
+  - run scripts that print non-ASCII text with `python -X utf8`;
+  - `pandas` is not installed;
+  - git's LF-to-CRLF warnings are harmless.
+- Keep scratch scripts and outputs outside the repository.
+
+## Git and pull requests
+
+- **Branches.** One branch and one PR per stage, into `main`; the user
+  squash-merges. After a squash merge, move the follow-up branch with
+  `git rebase --onto origin/main <merged-branch> <follow-up-branch>`.
+- **Push and fetch.** This machine cannot push: there is no SSH key, no `gh`
+  and no stored login.
+  - Fetching works over HTTPS because the repository is public:
+    `git -c url."https://github.com/".insteadOf="git@github.com:" fetch origin`.
+  - The user pushes (`git push -u origin <branch>`) and opens the PR. Give them
+    the exact commands.
+- **Never change git config.** Commit with the identity of the existing
+  commits, passed per command (PowerShell):
+
+  ```powershell
+  $n = git log -1 --format=%an; $e = git log -1 --format=%ae
+  git -c user.name="$n" -c user.email="$e" commit -F msg.txt
+  ```
+
+- **Attribution.** End commit messages and PR bodies with the attribution lines
+  the session specifies.
+- **Never commit:**
+  - `data/`;
+  - the third-party PDFs in `docs/design_doc/`;
+  - the user's own untracked notes there: `ML_EQUALIZER_ALGORITHM_AND_MODEL.md`,
+    `ML_EQUALIZER_PHASES.md` and `ML-CTLE-selection-expert-opinion-and-next-steps.md`.
+
+## Status snapshot (2026-12-30)
+
+**Merged.** Stage 1a (PR #6), then the Stage 1a analysis tool and the range
+probe (PR #7).
+
+**Results so far** (mean oracle headroom over `ctle-S0-L2-M2-H2`):
+
+| Run | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| Stage 1a, 625 candidates | 2.98 | 1.67 | 1.08 | 2.41 |
+| Stage 1b `extended`, 125 / 625 / 1,715 candidates | 1.73 / 2.47 / 2.74 | 0.85 / 1.30 / 1.41 | 0.63 / 0.85 / 0.94 | 0.67 / 1.83 / 1.93 |
+
+- **Range probe: widen.** Codes −1 and −2 below every stage gave P1 0.35 dB
+  and P4 0.10 dB on average. User decision: all three stages at codes −2..4
+  (5 × 7³ = 1,715 candidates), shelf unchanged.
+- **Stage 1b** (branch `v2-stage1b-extended-profile`, benchmark
+  `ml-equalizer-3stage-sim-v2b`): the code is commit ebd9352 and its PR is
+  open. The user's run is in `data/ml_equalizer/v2-stage1b-diagnostic` and
+  is analyzed. Later commits add `ctle_v2b_analysis`, the `refl-echo`
+  description fix, the doc rewrites (commands, proposal, README) and the
+  README results figure.
+
+**Stage 1b findings:**
+
+- The gate passed for all profiles. The `base` family reproduced Stage 1a
+  exactly; no candidate was invalid or unlocked.
+- **Fixed-phase crosstalk artifact.** In `base` and `stress`, P1–P3 at 12 dB
+  with crosstalk, the best candidate locks 0.16–0.27 UI early, where the
+  fixed-phase aggressor is quiet. That choice loses 2.4–2.7 dB once the
+  aggressor clock drifts. P4 (bang-bang) is immune; the `extended` family
+  (drifting aggressors) is clean.
+- **Baselines** (`extended`, mean regret): one fixed CTLE, leave one out,
+  0.47–1.16 dB; one CTLE per loss level, leave one out, 0.07–0.41 dB;
+  coarse-to-fine 0.00–0.13 dB. Coarse-to-fine misses the plan's §8 bar for
+  P4 in every family (a third of the scenarios above 0.2 dB).
+- Catalog edges add at most 0.35 dB, so 1,715 candidates are enough. Shelf
+  code 0 is never best.
+- The CTLE choice decides pass or fail at 11 dB in 0–5 of 24 scenarios per
+  profile and family.
+
+**Next: Stage 2**, the physics selector (plan §5.2–5.3), on a new branch
+after the Stage 1b PR is merged. From the analysis: use drifting aggressors
+in its labels, validate on continuous channel values, report the loss lookup
+table as a baseline, and expect P4 to be where a selector can beat search on
+quality.

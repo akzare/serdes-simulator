@@ -1,4 +1,7 @@
-"""CTLE catalog and receiver responses for benchmark profile ml-equalizer-3stage-sim-v2.
+"""CTLE catalog and receiver responses for the v2 benchmark profiles.
+
+Two profiles use this module: ml-equalizer-3stage-sim-v2 (Stage 1a, 625
+candidates) and ml-equalizer-3stage-sim-v2b (Stage 1b, 1715 candidates).
 
 What this module adds to v1 (``ctle_cascade.py``):
 
@@ -11,6 +14,18 @@ What this module adds to v1 (``ctle_cascade.py``):
 * Analog (s-domain) responses applied on an FFT grid. v1 filtered the signal
   with bilinear digital filters but computed the noise with analog responses
   (audit item A7). Here both use the same analog transfer function.
+
+What Stage 1b adds:
+
+* **Extended stages:** every CTLE stage gets two stronger codes, -2 and -1,
+  below code 0 (the catalog-range probe, ``ctle_v2_range_probe``, showed the
+  gain). Codes 0..4 stay exactly the v1 settings, so the 625 Stage 1a
+  candidates are part of the 1715-candidate catalog.
+* **PVT corners** (``CtleCorner``): the silicon's zeros, poles and AFE
+  bandwidth differ from the nominal values the codes name.
+* **Noise generated inside the CTLE:** the response from the output of the
+  high-frequency stage to the sampler (``start="hf_output"``), which shapes
+  the noise sigma_HF.
 
 Units used everywhere in this module:
 
@@ -30,10 +45,23 @@ from scipy import signal
 
 from .channel import minimum_phase_impulse
 from .ctle import ctle_analog
-from .ctle_cascade import ThreeStageCtle, three_stage_ctle_catalog
+from .ctle_cascade import CtleStageSetting, ThreeStageCtle, three_stage_ctle_catalog
 
 # Version tag written into every v2 artifact so results cannot be mixed with v1.
 CATALOG_VERSION_V2 = "ml-equalizer-3stage-sim-v2"
+
+# Version tag of the Stage 1b profile: the extended 1715-candidate catalog and
+# the Stage 1b scenario terms (reflections, TX, sigma_HF, jitter, PVT, ...).
+CATALOG_VERSION_V2B = "ml-equalizer-3stage-sim-v2b"
+
+# The three CTLE stages in the order of the candidate codes (the shelf comes first).
+STAGE_NAMES = ("low", "mid", "high")
+
+# Stronger codes the Stage 1b catalog adds below code 0 of every stage: -2 and -1.
+EXTENDED_STAGE_CODES = 2
+
+# Points where a signal or noise can enter the receiver chain (see candidate_response).
+RESPONSE_STARTS = ("input", "hf_output")
 
 # The five shelf settings, as attenuation at DC in dB. Setting 0 (0 dB) is "shelf
 # off", which makes the 125 shelf-0 candidates identical to the v1 catalog.
@@ -86,14 +114,19 @@ class ShelfSetting:
         """Pole frequency in cycles/UI: the zero times the shelf's linear depth."""
         return self.fz * 10 ** (self.depth_db / 20)
 
-    def analog(self) -> tuple[np.ndarray, np.ndarray]:
-        """Numerator and denominator polynomials in descending powers of s (rad/UI)."""
+    def analog(self, frequency_scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+        """Numerator and denominator polynomials in descending powers of s (rad/UI).
+
+        frequency_scale moves the zero and the pole together, as a PVT corner
+        does (the depth, a resistor ratio, stays the same). 1.0 is nominal.
+        """
         # Shelf off: return H(s) = 1 exactly, so shelf-0 candidates equal v1.
         if self.depth_db == 0:
             return np.array([1.0]), np.array([1.0])
-        # Angular frequencies of the zero and the pole.
-        wz = 2 * np.pi * self.fz
-        wp = 2 * np.pi * self.fp
+        # Angular frequencies of the zero and the pole. Multiplying by a scale of
+        # exactly 1.0 changes no bit, so the nominal shelf is unchanged.
+        wz = 2 * np.pi * self.fz * frequency_scale
+        wp = 2 * np.pi * self.fp * frequency_scale
         # DC gain g = wz/wp makes the high-frequency gain g * wp/wz equal to 1.
         gain = wz / wp
         # Numerator g * (s/wz + 1), written as polynomial coefficients [1/wz, 1].
@@ -101,6 +134,71 @@ class ShelfSetting:
         # Denominator (s/wp + 1).
         denominator = np.array([1.0 / wp, 1.0])
         return numerator, denominator
+
+
+@dataclass(frozen=True)
+class ExtendedStageSetting(CtleStageSetting):
+    """A CTLE stage setting below code 0: more peaking than any v1 setting of that stage.
+
+    The same fields as CtleStageSetting (code, zero and two poles, in
+    cycles/UI), but the code is negative: -1 is one zero step below code 0,
+    -2 two steps. Because it is a subclass, the receiver response and the
+    candidate IDs (for example ctle-S1-L-2-M0-H3) work without any change.
+    """
+
+    def __post_init__(self) -> None:
+        # Only negative codes: codes 0..4 are the v1 settings, which stay CtleStageSetting
+        # objects. (The parent check is replaced, because it rejects every negative code.)
+        if isinstance(self.index, bool) or not isinstance(self.index, int) or self.index >= 0:
+            raise ValueError("an extended stage setting needs a negative integer code")
+        # NaN or infinite frequencies would silently break the filters.
+        if not np.isfinite((self.fz, self.fp1, self.fp2)).all():
+            raise ValueError("CTLE frequencies must be finite")
+        # The zero comes first, then the two poles: that shape gives peaking. A ladder
+        # extended too far would push the zero to 0 Hz or below, which this rejects.
+        if not 0 < self.fz < self.fp1 < self.fp2:
+            raise ValueError("CTLE frequencies must satisfy 0 < fz < fp1 < fp2")
+
+
+def v1_stage_settings() -> dict[str, tuple[CtleStageSetting, ...]]:
+    """The five v1 settings of each CTLE stage, codes 0..4, keyed by "low", "mid", "high".
+
+    Taken from the v1 catalog itself, so they can never drift from it.
+    """
+    catalog = three_stage_ctle_catalog()
+    settings = {}
+    for name in STAGE_NAMES:
+        # Every distinct setting of this stage (settings are frozen, so hashable) ...
+        distinct = {getattr(ctle, name) for ctle in catalog}
+        # ... sorted by code: 0, 1, 2, 3, 4.
+        settings[name] = tuple(sorted(distinct, key=lambda setting: setting.index))
+    return settings
+
+
+def extended_stage_settings(settings, extra_codes: int) -> tuple[CtleStageSetting, ...]:
+    """One stage's settings with `extra_codes` stronger settings added below code 0.
+
+    The new zeros continue the v1 ladder downward with its average step,
+    (last zero - first zero) / (number of steps); the poles stay the same.
+    Returned from the strongest code (-extra_codes) to the weakest one (4).
+    With extra_codes = 0 the settings come back unchanged.
+    """
+    # Zero or more extra codes; booleans would pass as 0 or 1, so they are rejected.
+    if isinstance(extra_codes, bool) or not isinstance(extra_codes, int) or extra_codes < 0:
+        raise ValueError("extra_codes must be a non-negative integer")
+    settings = tuple(settings)
+    # The ladder must be one stage's codes 0, 1, 2, ... in order, with at least one step.
+    if len(settings) < 2 or [setting.index for setting in settings] != list(range(len(settings))):
+        raise ValueError("settings must be the codes 0, 1, 2, ... of one stage, in order")
+    first = settings[0]
+    # Average zero step of the ladder in cycles/UI (0.0075 for the v1 low stage).
+    step = (settings[-1].fz - first.fz) / (len(settings) - 1)
+    # Code -k sits k steps below code 0, with code 0's poles; the strongest code comes first.
+    extension = tuple(
+        ExtendedStageSetting(-k, first.fz - k * step, first.fp1, first.fp2) for k in range(extra_codes, 0, -1)
+    )
+    # The unchanged settings follow, so codes 0..4 are the exact v1 objects.
+    return extension + settings
 
 
 @dataclass(frozen=True)
@@ -124,7 +222,12 @@ class CtleV2Candidate:
 
     @property
     def normalized_controls(self) -> tuple[float, float, float, float]:
-        """Physical descriptors in [0, 1] for models: shelf depth, then v1's (u_L, u_M, u_H)."""
+        """Physical descriptors for models: shelf depth, then v1's (u_L, u_M, u_H).
+
+        Each value is in [0, 1] for codes 0..4. The v1 stage descriptors are
+        linear in the zero frequency, so the extended codes continue the same
+        scale below 0 (-0.25 per code below code 0).
+        """
         shelf_fraction = self.shelf.depth_db / SHELF_DEPTH_DB[-1]
         return (shelf_fraction, *self.ctle.normalized_controls)
 
@@ -132,18 +235,35 @@ class CtleV2Candidate:
 def ctle_v2_catalog(
     shelf_zero: float = DEFAULT_SHELF_ZERO,
     include_shelf: bool = True,
+    extra_codes: int = 0,
 ) -> tuple[CtleV2Candidate, ...]:
-    """Return all 625 v2 candidates, or only the 125 shelf-off ones.
+    """Return the v2 catalog: 625 candidates, 125 without the shelf, 1715 with extended stages.
 
-    Order: shelf code first, then the v1 catalog order, so the first 125 entries
-    are the v1 catalog with the shelf off.
+    * extra_codes = 0 (default): the Stage 1a catalog, every code in 0..4,
+      5**4 = 625 candidates.
+    * extra_codes = EXTENDED_STAGE_CODES (2): the Stage 1b catalog, stage codes
+      -2..4 and shelf codes 0..4, 5 * 7**3 = 1715 candidates.
+    * include_shelf=False keeps only shelf code 0 (shelf off): 125 or 343 candidates.
+
+    Order: shelf code first, then the low, mid and high codes, each from its
+    strongest code to its weakest. With extra_codes = 0 that is the v1 catalog
+    order, so the first 125 entries are the v1 catalog with the shelf off. With
+    extra codes, the candidates whose stage codes are all 0 or more are the
+    625-candidate catalog, in its own order.
     """
-    # With include_shelf=False only depth 0 (shelf off) is used: 125 candidates.
+    # With include_shelf=False only depth 0 (shelf off) is used.
     depths = SHELF_DEPTH_DB if include_shelf else SHELF_DEPTH_DB[:1]
     # One ShelfSetting per depth, all sharing the same zero frequency.
     shelves = tuple(ShelfSetting(index, depth, shelf_zero) for index, depth in enumerate(depths))
-    # Every shelf setting combined with every v1 tuple.
-    return tuple(CtleV2Candidate(shelf, ctle) for shelf, ctle in product(shelves, three_stage_ctle_catalog()))
+    # The settings of each CTLE stage, extended below code 0 if requested.
+    v1_settings = v1_stage_settings()
+    low, mid, high = (extended_stage_settings(v1_settings[name], extra_codes) for name in STAGE_NAMES)
+    # Every combination; the shelf changes slowest and the high stage fastest,
+    # like v1's three_stage_ctle_catalog (low, then mid, then high).
+    return tuple(
+        CtleV2Candidate(shelf, ThreeStageCtle(low_setting, mid_setting, high_setting))
+        for shelf, low_setting, mid_setting, high_setting in product(shelves, low, mid, high)
+    )
 
 
 def v1_reference_candidate(shelf_zero: float = DEFAULT_SHELF_ZERO) -> CtleV2Candidate:
@@ -152,10 +272,22 @@ def v1_reference_candidate(shelf_zero: float = DEFAULT_SHELF_ZERO) -> CtleV2Cand
     return CtleV2Candidate(shelf_off, three_stage_ctle_catalog()[V1_REFERENCE_INDEX])
 
 
-def center_candidate(shelf_zero: float = DEFAULT_SHELF_ZERO) -> CtleV2Candidate:
-    """The center of the 625-candidate catalog: ctle-S2-L2-M2-H2."""
+def center_candidate(shelf_zero: float = DEFAULT_SHELF_ZERO, extra_codes: int = 0) -> CtleV2Candidate:
+    """The middle code of every control: ctle-S2-L2-M2-H2 (625 catalog) or ctle-S2-L1-M1-H1 (1715).
+
+    With extra codes the stage codes run from -extra_codes to 4, so the middle
+    stage code is (4 - extra_codes) // 2, rounded down when the ladder has an
+    even number of codes.
+    """
     middle_shelf = ShelfSetting(2, SHELF_DEPTH_DB[2], shelf_zero)
-    return CtleV2Candidate(middle_shelf, three_stage_ctle_catalog()[V1_REFERENCE_INDEX])
+    # Middle position of each stage's ladder: the ladder runs from code -extra_codes to 4.
+    middle_code = (4 - extra_codes) // 2
+    stages = []
+    for name in STAGE_NAMES:
+        ladder = extended_stage_settings(v1_stage_settings()[name], extra_codes)
+        # The setting whose code is the middle code.
+        stages.append(next(setting for setting in ladder if setting.index == middle_code))
+    return CtleV2Candidate(middle_shelf, ThreeStageCtle(*stages))
 
 
 @lru_cache(maxsize=None)
@@ -185,25 +317,99 @@ def analog_response(numerator, denominator, frequencies) -> np.ndarray:
     return response
 
 
+@dataclass(frozen=True)
+class CtleCorner:
+    """A PVT (process, voltage, temperature) corner of the receiver's analog stages.
+
+    The catalog codes name nominal settings; in a corner the silicon differs
+    from them. Each field multiplies one kind of frequency of every candidate:
+
+    * zero_scale: the zero of each CTLE stage, and the shelf's zero and pole
+      (the shelf's depth is a resistor ratio, which tracks across corners);
+    * pole_scale: the first pole fp1 of each CTLE stage;
+    * parasitic_scale: the second pole fp2 of each CTLE stage, the parasitic
+      output pole that limits the stage's bandwidth;
+    * afe_scale: the AFE bandwidth.
+
+    Equal zero and pole scales move a stage along the frequency axis (faster
+    or slower devices). Unequal ones also change its peaking: the "peaking-Q
+    change" of the V2 plan (section 7.1). All scales 1.0 is the nominal corner,
+    which gives exactly the nominal responses. Planning ranges (V2 plan): zero
+    and pole scales 0.88-1.12, parasitic 0.80-1.10, AFE 0.90-1.10.
+    """
+
+    zero_scale: float = 1.0  # multiplies every CTLE zero and the shelf's frequencies
+    pole_scale: float = 1.0  # multiplies every first pole fp1
+    parasitic_scale: float = 1.0  # multiplies every parasitic (second) pole fp2
+    afe_scale: float = 1.0  # multiplies the AFE bandwidth
+
+    def __post_init__(self) -> None:
+        scales = (self.zero_scale, self.pole_scale, self.parasitic_scale, self.afe_scale)
+        # NaN or infinite scales would silently break the filters.
+        if not np.isfinite(scales).all():
+            raise ValueError("corner scales must be finite")
+        # A corner is a modest deviation from the design, not a different design.
+        if min(scales) < 0.5 or max(scales) > 2.0:
+            raise ValueError("corner scales must be between 0.5 and 2.0")
+
+    def stage_frequencies(self, stage: CtleStageSetting) -> tuple[float, float, float]:
+        """The zero and the two poles of one CTLE stage in this corner (cycles/UI)."""
+        # Scale each frequency by its own factor. A factor of exactly 1.0 changes no bit.
+        fz = stage.fz * self.zero_scale
+        fp1 = stage.fp1 * self.pole_scale
+        fp2 = stage.fp2 * self.parasitic_scale
+        # The stage must still peak: its zero below its first pole, below its second pole.
+        if not 0 < fz < fp1 < fp2:
+            raise ValueError("the corner moves a CTLE zero above a pole")
+        return fz, fp1, fp2
+
+
+# The nominal corner: every frequency as the catalog defines it.
+NOMINAL_CORNER = CtleCorner()
+
+
 def candidate_response(
     candidate: CtleV2Candidate,
     frequencies,
     afe_bandwidth: float | None = DEFAULT_AFE_BANDWIDTH,
+    corner: CtleCorner | None = None,
+    start: str = "input",
 ) -> np.ndarray:
     """Response of shelf x low x mid x high CTLE x AFE at signed frequencies (cycles/UI).
 
-    afe_bandwidth=None leaves the AFE out (useful to compare with v1).
+    Arguments:
+        afe_bandwidth: AFE -3 dB point in cycles/UI; None leaves the AFE out
+            (useful to compare with v1).
+        corner: PVT corner of the analog stages; None is the nominal corner.
+        start: where the signal enters the chain. "input" (the receiver
+            input) passes every stage. "hf_output" (the output of the
+            high-frequency stage) skips the high stage: it shapes the noise
+            generated inside that stage (sigma_HF).
+
+    Signal order in the chain: high stage (the HF stage, first, as in
+    published three-stage CTLEs), mid stage, low stage, shelf, AFE. The
+    stages are linear, so the order changes nothing for the signal; it only
+    decides which stages shape noise generated inside the chain.
     """
+    if start not in RESPONSE_STARTS:
+        raise ValueError(f"start must be one of {RESPONSE_STARTS}")
     frequencies = np.asarray(frequencies, dtype=float)
-    # Start with the shelf stage.
-    response = analog_response(*candidate.shelf.analog(), frequencies)
-    # Multiply in the three v1 CTLE stages (one zero, two poles each, unity DC gain).
-    for stage in (candidate.ctle.low, candidate.ctle.mid, candidate.ctle.high):
-        stage_polynomials = ctle_analog(stage.fz, stage.fp1, stage.fp2)
+    # The nominal corner unless a PVT corner is given.
+    corner = NOMINAL_CORNER if corner is None else corner
+    # Start with the shelf stage; a corner moves its zero and pole together.
+    response = analog_response(*candidate.shelf.analog(corner.zero_scale), frequencies)
+    # The three v1 CTLE stages (one zero, two poles each, unity DC gain). Noise
+    # injected at the HF stage's output does not pass the high stage itself.
+    stages = [candidate.ctle.low, candidate.ctle.mid]
+    if start == "input":
+        stages.append(candidate.ctle.high)
+    for stage in stages:
+        # This stage's zero and poles in the corner (nominal: unchanged).
+        stage_polynomials = ctle_analog(*corner.stage_frequencies(stage))
         response = response * analog_response(*stage_polynomials, frequencies)
-    # Finally the AFE low-pass, unless it is switched off.
+    # Finally the AFE low-pass, unless it is switched off; a corner scales its bandwidth.
     if afe_bandwidth is not None:
-        response = response * analog_response(*afe_analog(float(afe_bandwidth)), frequencies)
+        response = response * analog_response(*afe_analog(float(afe_bandwidth) * corner.afe_scale), frequencies)
     return response
 
 
@@ -212,8 +418,14 @@ def folded_noise_psd_v2(
     samples_per_ui: int,
     n_fft: int = 4096,
     afe_bandwidth: float | None = DEFAULT_AFE_BANDWIDTH,
+    corner: CtleCorner | None = None,
+    start: str = "input",
 ) -> np.ndarray:
-    """Symbol-rate PSD of white receiver-input noise after the shelf, CTLE and AFE.
+    """Symbol-rate PSD of white noise after the shelf, CTLE and AFE.
+
+    By default the noise enters at the receiver input. corner and start are
+    passed to candidate_response: a PVT corner, and "hf_output" for noise that
+    enters at the output of the high-frequency stage.
 
     Same formula as v1's ``cascade_folded_noise_psd``, with the shelf and AFE added:
     the input noise is white over -sps/2 <= f < sps/2 with unit variance per
@@ -241,33 +453,38 @@ def folded_noise_psd_v2(
         # Keep only the part inside the half-open band [-sps/2, sps/2), so the
         # band edge is not counted twice.
         inside = (shifted >= -half_rate) & (shifted < half_rate)
-        # Power gain of the receiver at those frequencies.
-        response = candidate_response(candidate, shifted, afe_bandwidth)
+        # Power gain of the receiver at those frequencies (in the corner, from the start point).
+        response = candidate_response(candidate, shifted, afe_bandwidth, corner, start)
         # Add this alias's contribution.
         psd += np.where(inside, np.abs(response) ** 2, 0.0)
     # Divide by sps: unit variance per oversampled sample is spread over sps cycles/UI.
     return psd / samples_per_ui
 
 
-@lru_cache(maxsize=4096)
+# Large enough for the 1715-candidate catalog with both noise entry points
+# (2 x 1715 entries) plus a PVT corner; each entry is a 2 KB array.
+@lru_cache(maxsize=16384)
 def noise_shaping_taps_v2(
     candidate: CtleV2Candidate,
     samples_per_ui: int,
     n_taps: int = 256,
     n_fft: int = 4096,
     afe_bandwidth: float | None = DEFAULT_AFE_BANDWIDTH,
+    corner: CtleCorner | None = None,
+    start: str = "input",
 ) -> np.ndarray:
-    """Symbol-spaced FIR that turns unit white noise into the folded input-noise PSD.
+    """Symbol-spaced FIR that turns unit white noise into the folded noise PSD.
 
     Filtering white noise of standard deviation sigma_in with these taps gives
     the noise a candidate sees at its sampler. The FIR is minimum-phase (energy
     at the start), and n_taps bounds how long a noise correlation it can carry.
+    corner and start are as in folded_noise_psd_v2 (start="hf_output" for sigma_HF).
     Cached because each candidate's taps are reused in every scenario.
     """
     if n_taps < 1 or n_taps > n_fft:
         raise ValueError("n_taps must be between 1 and n_fft")
     # Folded power spectrum the noise must have.
-    psd = folded_noise_psd_v2(candidate, samples_per_ui, n_fft, afe_bandwidth)
+    psd = folded_noise_psd_v2(candidate, samples_per_ui, n_fft, afe_bandwidth, corner, start)
     # A filter whose magnitude is sqrt(PSD) produces that spectrum from white noise.
     taps = minimum_phase_impulse(np.sqrt(psd), n_fft)[:n_taps]
     # Cached arrays are shared, so make them read-only to prevent accidental edits.
