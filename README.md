@@ -4,129 +4,257 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10 | 3.12](https://img.shields.io/badge/python-3.10%20%7C%203.12-blue.svg)](pyproject.toml)
 
-**Can a receiver choose its CTLE from a short look at the link, instead of
-searching?**
+**Can a receiver pick its best equalizer setting from a short look at the
+signal, instead of trying the settings one by one?**
 
-A PAM4 receiver must pick its CTLE setting before its FFE and DFE can train.
-Searching the settings costs acquisition time, and that cost grows with the
-number of settings. This repository is an open simulator and benchmark that
-tests, with care, whether physics and machine learning can replace that
-search. It also includes a tested DSP library and seven tutorials.
+This repository is an open simulator and benchmark that tests this question
+with exact, repeatable numbers. It also contains a general PAM4 link simulator
+with seven tutorials.
 
 ![Left: the eye-SNR gain of the best CTLE over the reference CTLE, per receiver and catalog size. Right: the eye SNR four ways of choosing the CTLE lose against the best one, with the V2 target of 0.05 dB](docs/figures/ml_stage1b_results.png)
 
-*Stage 1b: 24 simulated links per receiver, with TX noise, level mismatch,
-HF-stage noise, jitter and drifting aggressors. P1–P3 are FFE receivers with
-Mueller–Müller clock recovery; P4 is a 4-tap FFE + 4-tap DFE receiver with
-bang-bang clock recovery. Drawn by `python examples/ml_results_figure.py
-data/ml_equalizer/v2-stage1b-diagnostic`. Simulation results, not hardware
-measurements.*
+*Simulated results (Stage 1b). In short: the best CTLE setting is, on
+average, 0.9 to 2.7 dB better than a fixed one, and only a search that tries about 110
+settings comes close to the target. P1 to P4 are four receiver designs.
+[How to read this figure](#how-to-read-the-figure).*
 
-It is written for SerDes DSP, analog front-end and link-training engineers who
-want to know where ML can really help, and for ML researchers who want a
-realistic, honest testbed.
+**Who it is for:** SerDes and signal-integrity engineers who want to know
+where ML really helps, ML researchers who want a realistic test bed, and
+students who want to see how a PAM4 receiver is tuned.
 
-## What makes it different
+## The problem in one minute
 
-- **A ground-truth benchmark for link tuning.** 1,715 CTLE settings (a
-  low-frequency shelf and three peaking stages), each scored with a trained
-  FFE or FFE + DFE, in every scenario, for four receiver profiles. Any
-  selector is graded by its regret against the exhaustive best.
-- **Physics first, ML only where physics is blind.** The selector starts from
-  a COM-like analytic score, computed online from a short observation. ML
-  learns only what physics cannot see with one sample per UI: aliasing, and
-  where each setting makes clock recovery lock.
-- **The receiver effects that change the answer.** NEXT and FEXT pass through
-  the victim's CTLE. Mueller–Müller and bang-bang clock recovery. FFE-only and
-  FFE + DFE receivers. HF-stage noise, TX FFE, level mismatch (RLM), TX noise,
-  fractional reflections, drifting aggressor clocks and PVT corners.
-- **Results you can check.** Gates and a pass bar fixed in advance, splits by
-  channel family, fresh holdouts, and negative results kept. With its new
-  terms off, each benchmark version reproduces the previous one bit for bit.
-- **Code you can read line by line.** Every step is commented, settings are
-  validated frozen dataclasses, and CI runs the full test suite on Python 3.10
-  and 3.12.
-
-## How the selector works
+A **SerDes** (serializer/deserializer) is the circuit that sends data very
+fast over one pair of wires, for example 100 gigabits per second in Ethernet.
+New words are explained in [Words you will see](#words-you-will-see). The
+signal takes this path:
 
 ```mermaid
 flowchart LR
-    O["Three short bursts<br/>of known symbols"] --> P["Physics: pulse, noise,<br/>timing and SNR<br/>of every setting"]
-    P --> ML["ML correction<br/>(baud-rate receivers)"]
-    ML --> R["Rank all<br/>1,715 settings"]
-    R --> M["Measure<br/>the top 1–3"]
-    M --> C{"Agrees with<br/>the prediction?"}
-    C -- yes --> D["Verify on<br/>new data"]
-    C -- no --> F["Fallback:<br/>coarse-to-fine"]
-    F --> D
+    TX["Transmitter<br/>sends PAM4 symbols"] --> CH["Channel<br/>board trace or cable"]
+    CH --> CTLE["CTLE<br/>analog filter"]
+    CTLE --> EQ["FFE and DFE<br/>digital filters"]
+    EQ --> OUT["Received data"]
 ```
 
-The target, fixed in advance: mean regret at most 0.05 dB and 95th
-percentile at most 0.2 dB, with at least 5× fewer acquisition symbols than
-fast coarse-to-fine search. COM (the IEEE 802.3 Channel Operating Margin)
-already picks CTLE and TX FFE settings by an analytic search on a known pulse
-response; the new part is estimating that
-pulse online, within a small symbol budget.
+| Block | What it does |
+|---|---|
+| Channel | Weakens the high frequencies, so each symbol smears into its neighbors |
+| CTLE | Boosts the high frequencies back. It has many settings, and the best one depends on the channel |
+| FFE and DFE | Remove the smear that is left. They tune themselves, but only after the CTLE setting is chosen |
+
+**The catch.** The receiver must choose the CTLE setting first, and it cannot
+see which one is best. The usual answer is a **search**: try a setting, let
+the FFE and DFE tune, measure the signal quality, and repeat. A good search
+here tries about 110 of the 1,715 settings, and every try costs start-up
+time.
+
+**The idea.** Listen to the link for a moment. **Predict** the signal quality
+of every setting with a physics model, plus a little machine learning where
+physics is blind. Then try only the best 1 to 3 settings.
+
+```mermaid
+flowchart LR
+    subgraph SEARCH["Today: search"]
+        direction TB
+        S1["Try a setting"] --> S2["Tune FFE and DFE,<br/>measure the quality"]
+        S2 --> S3{"About 110<br/>tried?"}
+        S3 -- no --> S1
+        S3 -- yes --> S4["Keep the best"]
+    end
+    subgraph PREDICT["Goal: predict"]
+        direction TB
+        Q1["Listen:<br/>3 short bursts"] --> Q2["Predict the quality<br/>of all 1,715 settings"]
+        Q2 --> Q3["Try only<br/>the best 1 to 3"]
+    end
+```
+
+## Words you will see
+
+| Word | Meaning |
+|---|---|
+| PAM4 | Each symbol takes one of 4 levels, so it carries 2 bits. The 4 levels leave 3 gaps between them, called eyes |
+| dB | Decibels, a log scale: +3 dB is about twice the signal-to-noise power |
+| Eye SNR | The signal quality: signal power over noise power, in dB, for the worst of the 3 eyes. Higher is better |
+| Setting | One combination of the CTLE's four controls: a low-frequency shelf and three peaking stages. There are 1,715 settings |
+| Reference setting | One fixed setting, `ctle-S0-L2-M2-H2`, used as the default for comparison |
+| Regret | The eye SNR that a chosen setting loses against the best setting, in dB. 0 dB means it picked the best |
+| Coarse-to-fine search | Try a coarse grid of settings, then try the settings near the best one |
+| Taps | The coefficients of an FFE or DFE. More taps can remove more smear |
+| Clock recovery | Finds the moment to sample each symbol. Mueller–Müller (MM) samples once per symbol; bang-bang (BB) also samples between symbols |
+| Gate | A pass-or-fail check, fixed before a stage runs |
+| V1, V2 | The first ML study (finished) and the current one |
+
+## The four receivers
+
+**P1 to P4** are four simulated receiver designs. Every result is given for
+each of them, because the best method can differ between receivers.
+
+| Receiver | Digital filters | Clock recovery |
+|---|---|---|
+| P1 | FFE with 6 taps | Mueller–Müller |
+| P2 | FFE with 11 taps | Mueller–Müller |
+| P3 | FFE with 16 taps | Mueller–Müller |
+| P4 | FFE with 4 taps, plus a DFE with 4 taps | Bang-bang |
 
 ## Results so far
 
-| Step | Question | Answer |
-|---|---|---|
-| V1 (frozen) | Can an MLP rank 125 CTLE settings from one short observation? | It matched coarse-to-fine quality, but fell back to search in 93% of the held-out links, so it saved nothing. Kept as a negative result; it shaped V2 |
-| V2 Stage 1a | Does the CTLE choice matter in a realistic receiver? | Yes: the best setting beats a fixed reference by 1.1–3.0 dB of eye SNR on average, depending on the receiver |
-| Range probe | Does the catalog need more peaking? | A little (0.10–0.35 dB on average): two more codes per stage, 1,715 settings |
-| V2 Stage 1b | Does it still matter with TX noise, RLM, HF-stage noise, jitter and drifting aggressors? | Yes: 0.9–2.7 dB |
-| V2 Stage 2 | Can physics alone pick the setting from three short bursts? | Next |
+### The test links
 
-**The bar to beat.** Stage 1b realistic links, mean regret in dB (lower is
-better):
+Each receiver is tested on 24 simulated links, one for every mix of:
 
-| Method | P1 | P2 | P3 | P4 | Measurements |
+| Factor | Values |
+|---|---|
+| Channel loss, at half the symbol rate | 12, 20 and 28 dB |
+| Loss shape | 2 shapes |
+| Noise | Low and high |
+| Crosstalk from two neighbor links | Off and on |
+
+Every link also has transmitter noise, level mismatch, noise inside the CTLE
+and jitter; with crosstalk on, the neighbors' clocks drift.
+
+### How to read the figure
+
+The figure is at the top of this page.
+
+- **Left: does the choice matter?** For each receiver, how much better the
+  best setting is than the reference setting (the mean of its 24 links).
+  - Every bar is above the dashed 0.5 dB gate, so the choice matters.
+  - The colors are three lists of settings: 125 (the V1 list), 625 (adds the
+    low-frequency shelf) and 1,715 (two stronger codes for each peaking
+    stage). A longer list finds a better setting.
+- **Right: what must a new method beat?** How much eye SNR each way of
+  choosing loses against the best setting. Lower is better.
+  - The dot is the mean over P1 to P4; the line runs from the best receiver
+    to the worst.
+  - The dashed line is the V2 target, 0.05 dB. Only the search comes close,
+    and it tries about 110 settings per link.
+
+### The numbers
+
+The right panel, receiver by receiver (mean regret in dB, lower is better):
+
+| Way of choosing the CTLE | P1 | P2 | P3 | P4 | Settings tried |
 |---|---|---|---|---|---|
-| Fixed reference CTLE | 2.74 | 1.41 | 0.94 | 1.93 | 1 |
-| Best fixed CTLE, chosen on other links | 1.16 | 0.68 | 0.47 | 0.63 | 1 |
-| One CTLE per loss level (loss known) | 0.14 | 0.07 | 0.08 | 0.41 | 1 |
+| Reference CTLE | 2.74 | 1.41 | 0.94 | 1.93 | 1 |
+| Best fixed CTLE | 1.16 | 0.68 | 0.47 | 0.63 | 1 |
+| One CTLE per loss level | 0.14 | 0.07 | 0.08 | 0.41 | 1 |
 | Coarse-to-fine search | 0.04 | 0.02 | 0.00 | 0.13 | About 110 |
 
-- P1, P2 and P3 are FFE receivers with 4, 8 and 12 post-cursor taps and
-  Mueller–Müller clock recovery. P4 is an FFE + 4-tap DFE receiver with
-  bang-bang clock recovery.
-- Even coarse-to-fine misses the 0.2 dB target on P4 in a third of the links.
-- All numbers are simulation results, not hardware measurements.
+- **Reference CTLE:** the same fixed setting for every link.
+- **Best fixed CTLE:** the one setting that is best on average. It is chosen
+  on the other 23 links, so it is never tested on the link it was chosen on.
+- **One CTLE per loss level:** a small table with one setting per channel
+  loss, chosen on the other links with the same loss. It needs to know the
+  loss.
+- **Coarse-to-fine search:** tries about 110 settings on each link and keeps
+  the best.
+- Even the search misses the target on P4: 0.13 dB on average, and more than
+  0.2 dB on a third of the links.
 
-## Run the ML benchmark
+### Progress by stage
 
-```bash
-python -m pip install -e ".[dev,ml]"
-python -m serdes_sim.ctle_v2b_diagnostic --quick   # 3–5 minutes: checks that the command works
-python -m serdes_sim.ctle_v2b_diagnostic           # the full run: about 2–3 hours on 8 cores
-python -m serdes_sim.ctle_v2b_analysis data/ml_equalizer/v2-stage1b-diagnostic
+V2 moves in small stages. Each stage has a gate, fixed before it runs.
+
+| Stage | Question | Answer |
+|---|---|---|
+| V1 (finished) | Can a small neural network pick among 125 settings from one short look? | It saved nothing: it was as good as the search only because it fell back to the search on 93% of the test links. Kept as a lesson; it shaped V2 |
+| V2 Stage 1a | Does the CTLE choice matter in a realistic receiver? | Yes: the best setting beats the reference by 1.1 to 3.0 dB on average |
+| Range probe | Do the settings need more boost? | A little (0.10 to 0.35 dB on average), so each stage got two more codes: 1,715 settings |
+| V2 Stage 1b | Does it still matter with more real-world effects? | Yes: 0.9 to 2.7 dB (the figure above) |
+| V2 Stage 2 | Can physics alone pick the setting from three short bursts? | Next |
+
+## The plan for V2
+
+```mermaid
+flowchart LR
+    L["Listen:<br/>3 short bursts<br/>of known symbols"] --> P["Physics:<br/>predict the eye SNR<br/>of every setting"]
+    P --> ML["ML:<br/>correct the prediction<br/>where physics is blind"]
+    ML --> T["Try the<br/>best 1 to 3"]
+    T --> C{"As good as<br/>predicted?"}
+    C -- yes --> V["Verify the choice<br/>on new data"]
+    C -- no --> F["Fall back<br/>to the search"]
+    F --> V
 ```
 
-Every command, for PowerShell and WSL, is in
-[ML_EQUALIZER_COMMANDS.md](docs/design_doc/ML_EQUALIZER_COMMANDS.md).
+- **Listen.** Three short bursts of known symbols, about 4,000 each.
+- **Physics.** From the bursts, estimate the pulse response, the noise and
+  the timing, then compute the eye SNR of every setting.
+- **ML.** With one sample per symbol, physics cannot see aliasing, or where
+  clock recovery will lock. A small model learns only that correction.
+- **Check.** Try the best 1 to 3 settings. If they disappoint, fall back to
+  the search. Either way, verify the final choice on new data.
 
-| Document | Content |
+COM (the Channel Operating Margin of the IEEE 802.3 Ethernet standard)
+already computes the best CTLE from a known pulse response. The new part here
+is measuring that pulse on the live link, with only a few symbols.
+
+The target, fixed before any result:
+
+| Goal | Target |
+|---|---|
+| Quality | Mean regret at most 0.05 dB, and at most 0.2 dB on 95% of the links |
+| Cost | At least 5 times fewer symbols than a fast coarse-to-fine search |
+
+## What makes this project different
+
+- **The true best answer is known.** Every one of the 1,715 settings is
+  measured on every test link, so any method is graded against the real best.
+- **Physics first, ML second.** ML is used only for what the physics model
+  cannot see.
+- **Realistic receivers.** Crosstalk that passes through the CTLE, two kinds
+  of clock recovery, receivers with and without a DFE, noise, jitter,
+  reflections and chip process corners.
+- **Honest tests.** Goals are fixed before the results, failed ideas are
+  reported, and each new version gives exactly the old results when its new
+  effects are turned off.
+- **Readable code.** Every step is commented and tested, on Python 3.10 and
+  3.12.
+
+## Try it
+
+From the repository root, with Python 3.10 or newer:
+
+```bash
+python -m pip install -e ".[dev,ml,demo]"
+python -m serdes_sim.ctle_v2b_diagnostic --quick   # 3–5 minutes: checks that everything works
+python -m serdes_sim.ctle_v2b_diagnostic           # the full run: 2–3 hours on 8 cores
+python -m serdes_sim.ctle_v2b_analysis data/ml_equalizer/v2-stage1b-diagnostic
+python examples/ml_results_figure.py data/ml_equalizer/v2-stage1b-diagnostic
+```
+
+- The full run writes its results to `data/ml_equalizer/v2-stage1b-diagnostic/`.
+  Start with `report.md`.
+- The analysis adds `analysis.md` to that folder; the last command redraws
+  the figure at the top of this page.
+- Every command, for Windows PowerShell and for Linux (WSL), is in
+  [ML_EQUALIZER_COMMANDS.md](docs/design_doc/ML_EQUALIZER_COMMANDS.md).
+
+## Learn more
+
+| Document | What it explains |
 |---|---|
 | [Proposal](docs/design_doc/ML_EQUALIZER_PROPOSAL.md) | The idea, the hypotheses, the rules and the status |
-| [V2 plan](docs/design_doc/ML_EQUALIZER_V2_PLAN.md) | Stages, gates and the pass bar |
+| [V2 plan](docs/design_doc/ML_EQUALIZER_V2_PLAN.md) | The stages, their gates and the target |
 | [V2 benchmark](docs/design_doc/ML_EQUALIZER_BENCHMARK_3STAGE_V2.md) | The exact receiver model |
-| [Reference notes](docs/design_doc/PAM4_SERDES_REFERENCE_NOTES.md) | What the PAM4, CTLE and COM references say |
+| [Reference notes](docs/design_doc/PAM4_SERDES_REFERENCE_NOTES.md) | What the PAM4, CTLE and COM papers say |
 | [V1 audit](docs/design_doc/ML_EQUALIZER_V1_AUDIT.md) | What V1 got right and wrong |
 
-Contributions are welcome, especially measured channels, receiver
-architectures, and new selectors to test against the benchmark.
+Contributions are welcome, especially measured channels, other receiver
+designs, and new methods to test against the benchmark.
 
 ## The DSP library and tutorials
 
-**What does channel loss do to a PAM4 link, and how much can equalization and
-error correction recover?** Reproducible Python simulations and seven tested
-tutorials explore that. The committed examples use a synthetic channel;
-IEEE 802.3ck channel data is an optional local input.
+The package is also a general PAM4 link simulator. Seven tested tutorials
+(Jupyter notebooks) answer one question step by step: **what does channel
+loss do to a PAM4 link, and how much can equalization and error correction
+recover?** They use a synthetic channel; real IEEE 802.3ck channel files are
+optional.
 
 ![Eyes before and after equalization, pulse response, BER by receiver, FEC cliff](docs/figures/overview.png)
 
-*Synthetic 26 dB lossy channel. The figure is generated by `python examples/overview_figure.py`; it is not measured-channel data or a hardware result.*
+*A synthetic channel with 26 dB loss. Drawn by `python examples/overview_figure.py`.
+Not measured-channel data or a hardware result.*
 
 ### Start here
 
@@ -140,16 +268,16 @@ IEEE 802.3ck channel data is an optional local input.
 
 ### Quick start
 
-Run these commands from the repository root:
+From the repository root:
 
 ```bash
 python -m pip install -e ".[dev,notebooks]"
 python -m pytest -q
 python examples/overview_figure.py
-python scripts/fetch_ieee_channel.py  # optional; check IEEE posting terms first
+python scripts/fetch_ieee_channel.py  # optional; check the IEEE terms of use first
 ```
 
-The test suite includes unit tests and clean-kernel execution of all seven tutorials.
+The tests include unit tests and a clean run of all seven tutorials.
 
 ### What is in the package
 
@@ -169,25 +297,45 @@ The test suite includes unit tests and clean-kernel execution of all seven tutor
 
 ### Validation and limits
 
-Correctness is checked against independent references: closed-form PAM4 theory, brute-force enumeration for worst-case eye and maximum-likelihood detection, the decoder against the binomial formula, the analytic CTLE tuner against simulation, and Touchstone round trips. Twenty-five deliberately planted bugs were caught by tests, which also found defects in earlier versions. See [validation details](docs/VALIDATION.md).
+- **Checked against independent references:** closed-form PAM4 theory,
+  brute-force search for the worst-case eye and for the best detector, the
+  error-correction decoder against the binomial formula, the analytic CTLE
+  tuner against simulation, and Touchstone file round trips.
+- **Tests that catch bugs:** 25 bugs were planted on purpose, and the tests
+  caught every one. The tests also found defects in earlier versions. See
+  [validation details](docs/VALIDATION.md).
+- **Limits:** the tutorial link model uses one sample per symbol. The V2
+  benchmark adds an oversampled receiver with clock recovery, crosstalk and
+  random jitter. Neither models CDR loop dynamics, ADC quantization or
+  nonlinear circuits, and neither is a standards-compliance tool or a
+  validated hardware model.
+- **Idealizations:** least-squares training is an ideal reference, and the
+  BER confidence intervals assume independent bit errors. See
+  [model assumptions and limits](docs/MODEL_AND_LIMITS.md).
 
-The tutorial link model is symbol-spaced. The V2 benchmark adds an oversampled receiver with clock-recovery proxies, crosstalk and random jitter. CDR loop dynamics, ADC quantization and nonlinear blocks are not modeled. Neither model is a standards-compliance tool or a validated hardware model. Least-squares training is an ideal reference, and BER confidence intervals assume independent bit errors. See [model assumptions and limits](docs/MODEL_AND_LIMITS.md).
-
-## Video, provenance, and license
+## Video, history and license
 
 [![Watch the SerDes simulator overview](https://img.youtube.com/vi/1cnc2NmMRk0/hqdefault.jpg)](https://youtu.be/1cnc2NmMRk0)
 
-The video covers the original simulator and predates this tested package and its validation work. The original exploratory notebooks remain under [legacy/](legacy/) as references, not supported tutorials. Their saved outputs were cleared; copied or adapted serdespy routines are acknowledged in [provenance](docs/PROVENANCE.md) and [third-party notices](THIRD_PARTY_NOTICES.md). The new `serdes_sim` package is a separate implementation.
-
-This repository is licensed under the [MIT License](LICENSE). IEEE channel data is not redistributed; check its terms before sharing data or data-derived material.
+- The video shows the original simulator, from before this tested package and
+  its validation work.
+- The original exploratory notebooks are kept in [legacy/](legacy/) as
+  references, not as supported tutorials. Their saved outputs were cleared.
+- Routines copied or adapted from serdespy are credited in
+  [provenance](docs/PROVENANCE.md) and the
+  [third-party notices](THIRD_PARTY_NOTICES.md). The `serdes_sim` package is a
+  separate implementation.
+- The code is under the [MIT License](LICENSE). IEEE channel data is not
+  included; check its terms before you share the data or anything made from
+  it.
 
 ## Project layout
 
-- `src/serdes_sim/`: simulation library and the ML track
-- `tests/`: unit, integration, and notebook tests
-- `notebooks/`: executable tutorials
-- `docs/design_doc/`: ML proposal, plan, benchmark definitions, commands and audit
-- `docs/`: validation, model limits, provenance, and migration notes
-- [Migration guide](docs/MIGRATION_GUIDE.md): migration map and project boundaries
-- `examples/` and `scripts/`: figures and optional utilities
-- `legacy/`: archived exploratory notebooks
+- `src/serdes_sim/`: the simulation library and the ML track
+- `tests/`: unit, integration and notebook tests
+- `notebooks/`: the tutorials
+- `docs/design_doc/`: the ML proposal, plan, benchmark definitions, commands and audit
+- `docs/`: validation, model limits, provenance and migration notes ([migration guide](docs/MIGRATION_GUIDE.md))
+- `examples/`: the scripts that draw the figures
+- `scripts/`: optional utilities
+- `legacy/`: the archived exploratory notebooks

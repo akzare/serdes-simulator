@@ -37,8 +37,10 @@ and the design docs.
   - `ML_EQUALIZER_PROPOSAL.md`: the idea, hypotheses, rules and status
 - The README leads with the ML track (title "SerDes-ML"); the DSP library
   and tutorials follow. Its audience is SerDes DSP, front-end and
-  link-training engineers; it names no companies and claims nothing beyond
-  the measured simulation results. Its top figure is drawn by
+  link-training engineers, and it must stay clear to a newcomer: simple
+  English, and every term (P1–P4, eye SNR, regret, ...) defined before it is
+  used. It names no companies and claims nothing beyond the measured
+  simulation results. Its top figure is drawn by
   `examples/ml_results_figure.py` from the Stage 1b run (tested in
   `tests/test_ml_results_figure.py`).
 

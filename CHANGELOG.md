@@ -26,6 +26,7 @@
 - `ML_EQUALIZER_COMMANDS.md`: rewritten for clarity: a stage map with diagrams, one section per stage, and the result of each run.
 - `ML_EQUALIZER_PROPOSAL.md`: revision 2, rewritten for V2 (hypotheses, rules, receiver model, the V1 result and its lessons, the V2 approach, baselines, data, roadmap and status, pass bar), with Mermaid diagrams.
 - `README.md`: leads with the ML track (new title, the Stage 1b results figure, the selector, results so far and the bar to beat); the DSP library and tutorials follow. The `pyproject.toml` description matches.
+- `README.md`: rewritten in simple English for newcomers: the problem in one minute (with diagrams), a glossary, the four receivers P1–P4, the test links, how to read the figure, the V2 plan and its target.
 
 **Documentation**
 - `ML_EQUALIZER_V2_PLAN.md` (revision 3), `ML_EQUALIZER_V1_AUDIT.md`, `PAM4_SERDES_REFERENCE_NOTES.md` and the V2 benchmark definition `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`; Stage 1a and catalog-range probe commands in `ML_EQUALIZER_COMMANDS.md`.
