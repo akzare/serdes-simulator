@@ -213,9 +213,12 @@ class StressVariant:
 STRESS_VARIANTS = (
     # Reflections. An uncancelled echo of amplitude rho caps a PAM4 eye SNR
     # near 0.2 / rho**2 (19 dB for rho = 0.05), so 0.05 is already a real stress.
+    # The echo at 7.4 UI lies beyond what P1 (4 post-cursor FFE taps) and P4
+    # (2 post-cursor FFE taps plus 4 DFE taps) can cancel, but inside the FFE of
+    # P2 (8 post-cursor taps) and P3 (12), which can cancel it.
     StressVariant(
         "refl-echo",
-        "one echo, rho 0.05 at 7.4 UI (beyond every profile's FFE and DFE span)",
+        "one echo, rho 0.05 at 7.4 UI (beyond the equalizer span of P1 and P4, inside the FFE span of P2 and P3)",
         reflections=(FractionalEcho(0.05, 7.4),),
     ),
     # Both echoes are in antiphase at 0.45 cycles/UI (0.45 x 10/3 = 1.5 and

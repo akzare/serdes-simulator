@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "serdes-sim"
 version = "0.2.0"
-description = "Modular SerDes (PAM4) link simulation building blocks with tests"
+description = "PAM4 SerDes simulator and benchmark for physics-guided machine-learning equalization, with tested DSP building blocks"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26", "scipy>=1.11"]
 

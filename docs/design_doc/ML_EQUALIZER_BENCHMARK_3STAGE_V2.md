@@ -29,6 +29,7 @@ lives in new modules:
 | `serdes_sim.ctle_v2_analysis` | Analysis of a finished Stage 1a run |
 | `serdes_sim.ctle_v2_range_probe` | Catalog-range probe (it led to the 1,715-candidate catalog) |
 | `serdes_sim.ctle_v2b_diagnostic` | Stage 1b diagnostic command |
+| `serdes_sim.ctle_v2b_analysis` | Analysis of a finished Stage 1b run (one folder, or the folders of a run split by profile) |
 
 Like V1, every block is a behavioral, linear model. None of it is a
 transistor-level design, a device codebook or a CMIS compliance test.
@@ -529,7 +530,7 @@ variants:
 
 | Variant | Term |
 |---|---|
-| `refl-echo` | One echo, rho 0.05 at 7.4 UI (beyond every profile's FFE and DFE span) |
+| `refl-echo` | One echo, rho 0.05 at 7.4 UI: beyond the equalizer span of P1 (4 post-cursor FFE taps) and P4 (2 post-cursor FFE taps plus 4 DFE taps), inside the FFE span of P2 (8 post-cursor taps) and P3 (12) |
 | `refl-notch` | Two echoes, rho 0.10 at 10/3 and 50/9 UI: a −1.9 dB notch at 0.45 cycles/UI |
 | `tx-ffe-mild` | TX FFE pre-cursor −0.05, post-cursor −0.10 |
 | `tx-ffe-strong` | TX FFE pre-cursor −0.10, post-cursor −0.20 |
@@ -592,6 +593,18 @@ workers on an 8-thread machine), so there the run takes about 2–3 hours with
 the default 7 workers. Results stay in memory
 without their LTP histograms (about 0.6 KB per evaluation, 0.3 GB in all) and
 are written at the end.
+
+### Analysis
+
+`python -m serdes_sim.ctle_v2b_analysis` (`v2-stage1b-analysis-v1`) reads a
+finished run, or the folders of a run split by profile, and measures nothing.
+It writes `analysis.md` and `analysis.json` with nine checks: the gate
+recomputed, pass or fail at the 11 dB floor, timing shifts of the best
+candidates, the regret of a stale choice, catalog edges, the score surface
+near the best candidate, fixed-setting baselines (in sample and leave one
+out), coarse-to-fine against the plan's quality bar, and the extended-minus-base
+changes. The sections and commands are in
+[ML_EQUALIZER_COMMANDS.md](ML_EQUALIZER_COMMANDS.md).
 
 ## Out of scope
 
