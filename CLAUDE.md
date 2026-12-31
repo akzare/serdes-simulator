@@ -30,6 +30,7 @@ and the design docs.
   | `ctle_physics_v2.py` | Stage 2 physics selector: reference acquisition (A, A/2, B, C), pulse and noise fits, figure of merit, oracle |
   | `ctle_v2_validation_labels.py` | Stage 2 labels: `continuous` (Latin hypercube) and `stress-drift` families, Stage 1b layout |
   | `ctle_v2_selector.py` | Stage 2 diagnostic and gate: the selector against the labels |
+  | `ctle_v2_checkpoint.py` | Checkpoints of long runs: one file per finished task, `--resume` |
 
 - Read these first, all in `docs/design_doc/`:
   - `ML_EQUALIZER_V2_PLAN.md`
@@ -136,13 +137,54 @@ and the design docs.
 - Claude edits on Windows (PowerShell). The user runs long jobs in WSL with its
   own `.venv` (`python3 -m ...`); see "Environment setup" in
   `ML_EQUALIZER_COMMANDS.md`.
-- Full suite: `python -m pytest -q`. It takes 7–8 minutes; on 2026-12-30
-  (with the Stage 2 modules) the result was 511 passed, 1 skipped.
+- Full suite: `python -m pytest -q`. It takes 7–8 minutes; on 2026-12-31
+  (with the Stage 2 modules and checkpoints) the result was 532 passed, 1 skipped.
 - Windows quirks:
   - run scripts that print non-ASCII text with `python -X utf8`;
   - `pandas` is not installed;
   - git's LF-to-CRLF warnings are harmless.
 - Keep scratch scripts and outputs outside the repository.
+
+## Long data runs: lessons from a lost night (2026-12-30/31)
+
+**What happened.** The user started the Stage 2 label run (224 tasks,
+about 4 hours) from Windows PowerShell, with `Start-Process -NoNewWindow`.
+The run was lost twice:
+
+1. The laptop slept from about 11:24 PM to 5:29 AM (Windows power log,
+   Kernel-Power events 42, 506 and 507). After it woke, all 7 workers used
+   CPU, but no task finished for about 2 hours. The run was restarted.
+2. The second run stopped at 214 of 224: 4 workers idle and 3 busy while
+   10 tasks were left. Then a Ctrl+C reached it through the shared console.
+   The outputs are written only at the end, so all of it was lost.
+
+**What was changed.** Both Stage 2 tools now keep each finished task in
+`<output>.checkpoint/` and take `--resume` (`ctle_v2_checkpoint.py`).
+`ML_EQUALIZER_COMMANDS.md` has a "Long runs" section.
+
+**Rules for the next long command you hand the user:**
+
+- **Give WSL commands with `nohup python3 -u ...`.** For Windows, give a
+  foreground command only; never `Start-Process -NoNewWindow`, never bash
+  syntax (`nohup`, `&`, `tail`) for PowerShell.
+- **Tell the user to keep the PC awake** (the script in "Long runs").
+- **Any new tool that runs an hour or more must checkpoint.** Reuse
+  `ctle_v2_checkpoint.Checkpoint` and give it a `--resume` flag.
+- **Give time estimates measured on the user's laptop.** It has 4 cores and
+  8 threads (i7-8550U) and 16 GB of RAM, and VS Code uses about 5 GB of
+  that. The Stage 2 label tasks took about 7 minutes per task and worker;
+  the first estimate of 1.5–2.5 hours was half the real time.
+- **When the user says "it's stuck", check the facts first** (read-only,
+  PowerShell):
+  - the log's last write time;
+  - each worker's CPU over 10 seconds (`Get-Process python`);
+  - sleep events (`Get-WinEvent`, System log, IDs 42, 107, 506 and 507);
+  - the free memory.
+
+  Workers busy with no new log line for 15 minutes or more, or idle workers
+  while tasks remain, means a stall: tell the user to stop the run and
+  resume it. Python flushes its log at exit, so a stopped run's log is
+  complete; a missing line is not just buffering.
 
 ## Git and pull requests
 
@@ -227,6 +269,6 @@ and docs written; data not run yet). See "Stage 2 design" below.
 - Gate: the four-setting design's mean regret ≤ 0.1 dB per profile on the
   `extended`, `continuous` and `stress-drift` families, with no invalid choice.
   `base` and `stress` are reported with the fixed-phase caveat.
-- User runs next: `ctle_v2_validation_labels` (about 5.5 CPU-hours), then
+- User runs next: `ctle_v2_validation_labels` (about 4 hours on the user's laptop; see "Long data runs"), then
   `ctle_v2_selector` on the Stage 1b run plus the new labels (commands doc,
   section 7).

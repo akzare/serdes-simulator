@@ -15,7 +15,9 @@ Rules for every data command:
 - **New output folder.** A command stops at once if its output folder already
   exists. Choose a new name, or delete the old folder first.
 - **Results come at the end.** Files are written when the run finishes. An
-  interrupted run must be started again.
+  interrupted run must be started again, except the Stage 2 tools, which can
+  resume (`--resume`, see [Long runs](#long-runs)).
+- **Runs of an hour or more:** read [Long runs](#long-runs) first.
 - **Quick runs** (`--quick`) only show that a command works. Do not analyze
   their numbers.
 - **Analysis tools** (`ctle_v2_analysis`, `ctle_v2b_analysis`) measure
@@ -60,7 +62,7 @@ All folders are under `data/ml_equalizer/`.
 | 1a | `ctle_v2_diagnostic` | Does the CTLE choice matter? | 10–15 min | Gate passed, all profiles (2026-12-29) |
 | Probe | `ctle_v2_range_probe` | Do the stages need more peaking? | 15–20 min | Widen to codes −2..4 (2026-12-29) |
 | 1b | `ctle_v2b_diagnostic` | Does it still matter with the new impairments? | 2–3 h | Gate passed, all profiles (2026-12-30) |
-| 2 | `ctle_v2_validation_labels` | Labels for two more scenario families | 1.5–2.5 h | Not run yet |
+| 2 | `ctle_v2_validation_labels` | Labels for two more scenario families | about 4 h | Not run yet |
 | 2 | `ctle_v2_selector` | Can physics pick the CTLE from a 17,600-symbol acquisition? | About 1 h | Not run yet |
 
 Times are for an 8-core machine.
@@ -89,6 +91,45 @@ python -m pip install -e ".[dev,ml]"
   environment in WSL. If both use the same folder, give one another name, for
   example `.venv-wsl`.
 - The install is editable (`-e`), so code changes need no reinstall.
+
+### Long runs
+
+Runs of an hour or more (Stage 1b, the Stage 2 labels and selector) lost a
+night's work on 2026-12-30 and 2026-12-31. Follow these rules:
+
+| Rule | Why |
+|---|---|
+| Run long jobs in **WSL** with `nohup` | On Windows, the run stalled twice: once after the PC woke from sleep (all workers busy, no task finished for hours) and once near the end (idle workers while tasks were left). WSL process pools are more robust, and `nohup` ignores a Ctrl+C in the terminal |
+| **Keep the PC awake** (plugged in, lid open, the script below running) | Sleep and standby freeze the run; WSL sleeps with Windows too |
+| Use `python3 -u` | Writes every progress line to the log at once, so a stall is easy to see |
+| Do not start it with PowerShell `Start-Process -NoNewWindow` | It shares the console: a Ctrl+C there (for example, to stop `Get-Content -Wait`) also stops the run |
+| Use `--resume` after a stop (Stage 2 tools) | Each finished task is kept in `<output>.checkpoint/`; the same command with `--resume` measures only the missing tasks. Use the same command and environment: other settings or versions are refused |
+
+Keep Windows awake while the run lasts. Run this in its own PowerShell
+window and leave the window open; closing it ends the request. It changes no
+settings.
+
+```powershell
+$sig = '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
+$k = Add-Type -MemberDefinition $sig -Name Awake -Namespace Win -PassThru
+# 0x80000003 = keep the system and the display awake until this window closes
+$k::SetThreadExecutionState([uint32]"0x80000003") | Out-Null
+while ($true) { Start-Sleep 60; $k::SetThreadExecutionState([uint32]"0x80000003") | Out-Null }
+```
+
+**Is it still progressing?** One task of the Stage 2 labels takes about
+7 minutes per worker on a 4-core laptop, so a new log line should appear
+about every minute with 6–7 workers. If none appears for 20 minutes, check the
+workers:
+
+```bash
+top -u "$USER"            # WSL: are the python3 workers using CPU?
+tail -n 3 ~/stage2-labels.log
+```
+
+If the workers are idle or no line comes, stop the run (`kill <PID of the
+main python3 process>`, or Ctrl+C in a foreground run) and repeat the same
+command with `--resume`.
 
 ## 2. Tests
 
@@ -619,16 +660,30 @@ python -m serdes_sim.ctle_v2_validation_labels --quick
 python3 -m serdes_sim.ctle_v2_validation_labels --quick
 ```
 
-**Step 3: main label run (1.5–2.5 hours).** About 5.5 CPU-hours.
-
-```powershell
-python -m serdes_sim.ctle_v2_validation_labels --output data\ml_equalizer\v2-stage2-labels
-```
+**Step 3: main label run (about 4 hours).** 224 tasks (4 profiles × 56
+scenarios). On a 4-core, 8-thread laptop with 7 workers, 214 tasks took
+227 minutes (about 7 minutes per task and worker).
+Read [Long runs](#long-runs) first: run it in WSL, with the PC kept awake.
 
 ```bash
-nohup python3 -m serdes_sim.ctle_v2_validation_labels \
+nohup python3 -u -m serdes_sim.ctle_v2_validation_labels --workers 6 \
   --output data/ml_equalizer/v2-stage2-labels > ~/stage2-labels.log 2>&1 &
 tail -f ~/stage2-labels.log
+```
+
+If it stops, repeat the same command with `--resume`. The finished tasks
+are kept in `data/ml_equalizer/v2-stage2-labels.checkpoint/` (deleted at the
+end):
+
+```bash
+nohup python3 -u -m serdes_sim.ctle_v2_validation_labels --workers 6 --resume \
+  --output data/ml_equalizer/v2-stage2-labels >> ~/stage2-labels.log 2>&1 &
+```
+
+In PowerShell (foreground; keep the window open and do not press Ctrl+C):
+
+```powershell
+python -u -m serdes_sim.ctle_v2_validation_labels --workers 6 --output data\ml_equalizer\v2-stage2-labels
 ```
 
 **Step 4: quick selector run (about 5 minutes).** The first scenario of each
@@ -647,16 +702,17 @@ python3 -m serdes_sim.ctle_v2_selector --quick \
 
 **Step 5: main selector run (about 1 hour).** All 128 scenarios of both label
 runs, all four profiles, both designs, with the oracle (about 2–4 CPU-hours,
-most of it the oracle). `--output` is required.
+most of it the oracle). `--output` is required. The [Long runs](#long-runs)
+rules apply; after a stop, repeat the command with `--resume`.
 
 ```powershell
-python -m serdes_sim.ctle_v2_selector `
+python -u -m serdes_sim.ctle_v2_selector `
   --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels `
   --output data\ml_equalizer\v2-stage2-selector
 ```
 
 ```bash
-nohup python3 -m serdes_sim.ctle_v2_selector \
+nohup python3 -u -m serdes_sim.ctle_v2_selector \
   --labels data/ml_equalizer/v2-stage1b-diagnostic data/ml_equalizer/v2-stage2-labels \
   --output data/ml_equalizer/v2-stage2-selector > ~/stage2-selector.log 2>&1 &
 tail -f ~/stage2-selector.log
@@ -669,6 +725,7 @@ Options:
 | `--no-oracle` | Skips the oracle (the figure of merit on the true pulses and noise). Takes minutes instead of an hour, but the report then has no model-error column |
 | `--profiles P1,P4` | Only these profiles (every label run must have them) |
 | `--workers N` | Worker processes (default: CPU count minus one) |
+| `--resume` | Continue a stopped run of the same command from `<output>.checkpoint/` (both Stage 2 tools) |
 
 Outputs of Step 5:
 

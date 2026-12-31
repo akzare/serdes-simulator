@@ -356,6 +356,70 @@ def test_quick_mode_keeps_one_scenario_per_family(tmp_path, label_runs):
     assert manifest["quick"] is True
 
 
+class _Stop(Exception):
+    """Stands for a run that stops (a crash, a kill or a Ctrl+C) in the middle."""
+
+
+def test_a_stopped_run_resumes_with_the_same_results(tmp_path, label_runs):
+    # An uninterrupted run gives the expected files.
+    whole = tmp_path / "whole"
+    selector.run_selector_diagnostic(whole, label_runs, profiles=("P1",), evaluate=_evaluate, progress=None)
+    assert not (tmp_path / "whole.checkpoint").exists()
+    total = len(_stage1b_subset()) + len(_labels_subset())
+
+    # A second run stops after five scenarios.
+    output = tmp_path / "stopped"
+    calls = []
+
+    def stopping(*arguments):
+        """The fake selector, stopping the run at the sixth scenario."""
+        if len(calls) == 5:
+            raise _Stop
+        calls.append(arguments[1])
+        return _evaluate(*arguments)
+
+    with pytest.raises(_Stop):
+        selector.run_selector_diagnostic(output, label_runs, profiles=("P1",), evaluate=stopping, progress=None)
+    assert not output.exists()
+    assert len(list((tmp_path / "stopped.checkpoint").glob("*.pkl"))) == 5
+
+    # Without --resume the run refuses; with it, only the missing scenarios are evaluated.
+    with pytest.raises(FileExistsError, match="--resume"):
+        selector.run_selector_diagnostic(output, label_runs, profiles=("P1",), evaluate=_evaluate, progress=None)
+    resumed = []
+    lines = []
+
+    def counting(*arguments):
+        """The fake selector, counting its calls."""
+        resumed.append(arguments[1])
+        return _evaluate(*arguments)
+
+    selector.run_selector_diagnostic(
+        output, label_runs, profiles=("P1",), evaluate=counting, progress=lines.append, resume=True
+    )
+    # The finished scenarios were not evaluated again; every scenario got its progress line.
+    assert len(resumed) == total - 5 and not set(resumed) & set(calls)
+    assert len(lines) == total and lines[-1].startswith(f"[{total}/{total}]")
+    # The outputs equal the uninterrupted run's, byte for byte, and the checkpoint is gone.
+    for name in ("predictions.csv", "manifest.json", "summary.json", "report.md"):
+        assert (output / name).read_bytes() == (whole / name).read_bytes()
+    assert not (tmp_path / "stopped.checkpoint").exists()
+
+
+def test_resume_refuses_a_checkpoint_of_other_settings(tmp_path, label_runs):
+    # A run stopped with the oracle cannot be resumed without it: the fingerprints differ.
+    def stopping(*arguments):
+        """Stop at the first scenario."""
+        raise _Stop
+
+    with pytest.raises(_Stop):
+        selector.run_selector_diagnostic(tmp_path / "out", label_runs, profiles=("P1",), evaluate=stopping, progress=None)
+    with pytest.raises(ValueError, match="other settings"):
+        selector.run_selector_diagnostic(
+            tmp_path / "out", label_runs, profiles=("P1",), with_oracle=False, evaluate=_evaluate, progress=None, resume=True
+        )
+
+
 def test_main_needs_an_output_folder_for_a_full_run(label_runs):
     # A full run must name its output folder, so it never writes into data/ by accident.
     with pytest.raises(SystemExit):
@@ -372,6 +436,21 @@ def test_main_runs_with_the_fake_selector(tmp_path, label_runs, monkeypatch, cap
     arguments = ["--labels", *map(str, label_runs), "--output", str(output), "--profiles", "p1,p4", "--workers", "1"]
     assert selector.main(arguments) == 0
     assert "Stage 2 gate: PASS" in capsys.readouterr().out
+
+
+def test_main_passes_resume_to_the_run(tmp_path, label_runs, monkeypatch):
+    # --resume reaches run_selector_diagnostic; without it, resume stays False.
+    seen = []
+    original = selector.run_selector_diagnostic
+    monkeypatch.setattr(
+        selector,
+        "run_selector_diagnostic",
+        lambda *args, **kwargs: seen.append(kwargs["resume"]) or original(*args, evaluate=_evaluate, **kwargs),
+    )
+    common = ["--labels", *map(str, label_runs), "--profiles", "p1", "--workers", "1"]
+    selector.main(common + ["--output", str(tmp_path / "a")])
+    selector.main(common + ["--output", str(tmp_path / "b"), "--resume"])
+    assert seen == [False, True]
 
 
 # ------------------------------------------------------- real selector run

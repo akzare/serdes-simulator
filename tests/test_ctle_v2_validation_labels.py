@@ -272,6 +272,74 @@ def test_run_labels_rejects_bad_input(tmp_path):
     assert not (tmp_path / "new").exists()
 
 
+class _Stop(Exception):
+    """Stands for a run that stops (a crash, a kill or a Ctrl+C) in the middle."""
+
+
+def test_a_stopped_run_resumes_with_the_same_results(tmp_path):
+    # An uninterrupted run gives the expected files.
+    whole = tmp_path / "whole"
+    labels.run_labels(whole, profiles=("P1", "P4"), config=CONFIG, scenarios=_subset(), measure=_measure, progress=None)
+    assert not (tmp_path / "whole.checkpoint").exists()
+
+    # A second run stops after four of its six tasks.
+    output = tmp_path / "stopped"
+    calls = []
+
+    def stopping(profile, scenario, config):
+        """The fake measure function, stopping the run at the fifth task."""
+        if len(calls) == 4:
+            raise _Stop
+        calls.append(profile)
+        return _measure(profile, scenario, config)
+
+    with pytest.raises(_Stop):
+        labels.run_labels(output, profiles=("P1", "P4"), config=CONFIG, scenarios=_subset(), measure=stopping, progress=None)
+    # No outputs yet, but the four finished tasks are on disk.
+    assert not output.exists()
+    assert len(list((tmp_path / "stopped.checkpoint").glob("*.pkl"))) == 4
+
+    # Without --resume, the run refuses to start over the old checkpoint.
+    with pytest.raises(FileExistsError, match="--resume"):
+        labels.run_labels(output, profiles=("P1", "P4"), config=CONFIG, scenarios=_subset(), measure=_measure, progress=None)
+
+    # With --resume, only the two missing tasks are measured, and the counter continues at 5.
+    resumed_calls = []
+    lines = []
+
+    def counting(profile, scenario, config):
+        """The fake measure function, counting its calls."""
+        resumed_calls.append(profile)
+        return _measure(profile, scenario, config)
+
+    labels.run_labels(
+        output, profiles=("P1", "P4"), config=CONFIG, scenarios=_subset(), measure=counting, progress=lines.append, resume=True
+    )
+    assert len(resumed_calls) == 2
+    assert lines[0] == "resuming: 4 of 6 tasks were finished earlier"
+    assert lines[1].startswith("[5/6]") and lines[2].startswith("[6/6]")
+    # The outputs equal the uninterrupted run's, byte for byte, and the checkpoint is gone.
+    for name in ("candidate_scores.csv", "manifest.json", "summary.json", "report.md"):
+        assert (output / name).read_bytes() == (whole / name).read_bytes()
+    assert not (tmp_path / "stopped.checkpoint").exists()
+
+
+def test_resume_refuses_a_checkpoint_of_other_settings(tmp_path):
+    # Stop a P1-only run after one task, then resume it as a P4 run: the fingerprints differ.
+    output = tmp_path / "out"
+
+    def stopping(profile, scenario, config):
+        """Measure one task, then stop."""
+        if (tmp_path / "out.checkpoint" / "P1_{}.pkl".format(_subset()[0].scenario_id)).exists():
+            raise _Stop
+        return _measure(profile, scenario, config)
+
+    with pytest.raises(_Stop):
+        labels.run_labels(output, profiles=("P1",), config=CONFIG, scenarios=_subset(), measure=stopping, progress=None)
+    with pytest.raises(ValueError, match="other settings"):
+        labels.run_labels(output, profiles=("P4",), config=CONFIG, scenarios=_subset(), measure=_measure, progress=None, resume=True)
+
+
 def test_main_quick_runs_two_continuous_and_one_stress_drift_scenario(tmp_path, monkeypatch, capsys):
     # The quick command with the fake measure: its scenarios, short streams and sampling.
     original = labels.run_labels
@@ -284,6 +352,19 @@ def test_main_quick_runs_two_continuous_and_one_stress_drift_scenario(tmp_path, 
     assert manifest["evaluator_config"]["adaptation_symbols"] == labels.QUICK_SYMBOLS
     assert manifest["sampling"]["count"] == labels.QUICK_COUNT
     assert "Report:" in capsys.readouterr().out
+
+
+def test_main_passes_resume_to_the_run(tmp_path, monkeypatch):
+    # --resume reaches run_labels; without it, resume stays False.
+    seen = []
+    original = labels.run_labels
+    monkeypatch.setattr(
+        labels, "run_labels", lambda *args, **kwargs: seen.append(kwargs["resume"]) or original(*args, measure=_measure, **kwargs)
+    )
+    common = ["--quick", "--workers", "1", "--profiles", "p1"]
+    labels.main(common + ["--output", str(tmp_path / "a")])
+    labels.main(common + ["--output", str(tmp_path / "b"), "--resume"])
+    assert seen == [False, True]
 
 
 def test_main_rejects_a_zero_count(tmp_path):

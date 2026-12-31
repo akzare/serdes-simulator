@@ -730,7 +730,9 @@ The continuous factors:
 | ICN | −1 to 3 mV (≤ 0: no aggressors; 8 of 32) | | |
 
 The output files have the Stage 1b layout. Run time: 56 scenarios × 4
-profiles × 1,715 candidates is 384,160 evaluations, about 5.5 CPU-hours.
+profiles × 1,715 candidates is 384,160 evaluations, 224 tasks of one profile
+and scenario. On a 4-core, 8-thread laptop with 7 workers that is about
+4 hours (about 7 minutes per task and worker).
 
 ### Selector diagnostic (`v2-stage2-selector-diagnostic-v1`)
 
@@ -787,6 +789,26 @@ it is not part of the selector's cost.
 Run time: the oracle takes 26–56 s per scenario and lock rule, the selector
 a few seconds per scenario. For the 128 scenarios of both label runs that is
 about 2–4 CPU-hours with the oracle, and well under an hour without.
+
+### Checkpoints and resume
+
+Both Stage 2 tools keep each finished task in `<output>.checkpoint/`
+(module `ctle_v2_checkpoint`): one file per task (labels: one profile in one
+scenario; selector: one scenario), plus `fingerprint.json`, the run's
+manifest. Each file is written under a temporary name, then renamed, so a
+stop never leaves a half file.
+
+| Situation | What the tool does |
+|---|---|
+| New run | Creates the folder and measures every task |
+| Folder exists, no `--resume` | Refuses, so finished tasks are never lost by mistake |
+| `--resume`, same settings and versions | Loads the finished tasks and measures only the rest |
+| `--resume`, other settings or versions | Refuses: tasks of different settings are never mixed |
+| Outputs written | Deletes the folder |
+
+A resumed run gives the same files, byte for byte, as an uninterrupted run
+(tested). The labels are deterministic, so the order in which tasks finish
+does not matter.
 
 ## Out of scope
 

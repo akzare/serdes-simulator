@@ -24,6 +24,9 @@ analysis loader and the selector evaluation (ctle_v2_selector) read them.
 Usage (the output directory must not exist yet):
 
     python -m serdes_sim.ctle_v2_validation_labels --output data/ml_equalizer/v2-stage2-labels
+
+Each finished task is kept in '<output>.checkpoint'. If the run stops, repeat
+the same command with --resume to measure only the tasks still missing.
 """
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ from .ctle_benchmark_v2 import (
     input_noise_sigma,
 )
 from .ctle_cascade_v2 import CtleV2Candidate, v1_reference_candidate
+from .ctle_v2_checkpoint import Checkpoint
 from .ctle_v2_analysis import finite_difference
 
 # Version of these families and their sampling. Change it whenever one of them
@@ -427,8 +431,16 @@ def run_labels(
     quick: bool = False,
     measure: diag.Measure = diag.measure_scenario,
     progress: Callable[[str], None] | None = print,
+    resume: bool = False,
 ) -> dict[str, object]:
-    """Measure every profile and scenario, then write candidate_scores.csv, manifest.json, summary.json and report.md."""
+    """Measure every profile and scenario, then write candidate_scores.csv, manifest.json, summary.json and report.md.
+
+    Each finished task (one profile in one scenario) is also kept in the
+    folder '<output_dir>.checkpoint' (see ctle_v2_checkpoint). If the run
+    stops, rerun it with resume=True (the command's --resume): the finished
+    tasks are loaded and only the rest are measured. The folder is deleted
+    once the outputs are written.
+    """
     output_dir = Path(output_dir)
     # Fail before any work if the results could not be written.
     if output_dir.exists():
@@ -452,16 +464,40 @@ def run_labels(
     # One task per profile and scenario; each measures the whole catalog.
     tasks = [(profile, item) for profile in profiles for item in scenarios]
     measured: dict[tuple[str, str], diag.MeasuredScenario] = {}
+
+    def task_key(profile: str, item: LabelScenario) -> str:
+        """The checkpoint file name of one task, for example 'P1_cont-07'."""
+        return f"{profile}_{item.scenario_id}"
+
+    # The manifest is the run's fingerprint: a checkpoint is resumed only with identical settings and versions.
+    manifest = build_manifest(profiles, scenarios, config, catalog, families, count, seed, quick)
+    checkpoint = Checkpoint.open(output_dir, diag.json_ready(manifest), resume)
+    # Tasks finished by an earlier, stopped run of the same settings.
+    task_of_key = {task_key(profile, item): (profile, item) for profile, item in tasks}
+    for key, value in checkpoint.load().items():
+        # A file that is not one of this run's tasks, or not a whole-catalog result, means a damaged folder.
+        if key not in task_of_key:
+            raise ValueError(f"{checkpoint.folder} holds an unknown task {key!r}")
+        if not isinstance(value, diag.MeasuredScenario) or tuple(r.candidate_id for r in value.results) != catalog_ids:
+            raise ValueError(f"{checkpoint.folder}: task {key!r} does not match the catalog")
+        profile, item = task_of_key[key]
+        measured[(profile, item.scenario_id)] = value
+    # Only the tasks not finished yet are measured.
+    pending = [(profile, item) for profile, item in tasks if (profile, item.scenario_id) not in measured]
+    if measured and progress is not None:
+        progress(f"resuming: {len(measured)} of {len(tasks)} tasks were finished earlier")
     start = time.perf_counter()
 
     def record(done: int, profile: str, item: LabelScenario, evaluations) -> None:
-        """Check and keep one task's results, then print a progress line."""
+        """Check and keep one task's results (in memory and in the checkpoint), then print a progress line."""
         evaluations = tuple(evaluations)
         # The worker must return the whole catalog, in catalog order.
         if tuple(result.candidate_id for result in evaluations) != catalog_ids:
             raise RuntimeError(f"{profile} {item.scenario_id}: results do not match the catalog")
         # Keep only what the outputs need (compact arrays, not 1715 objects).
         measured[(profile, item.scenario_id)] = diag.compact(evaluations)
+        # Save it at once, so a stopped run keeps this task.
+        checkpoint.save(task_key(profile, item), measured[(profile, item.scenario_id)])
         if progress is not None:
             # The best candidate of this task, and the time so far.
             scores = stage1a.candidate_scores({result.candidate_id: result for result in evaluations}, catalog_ids)
@@ -470,15 +506,17 @@ def run_labels(
             minutes = (time.perf_counter() - start) / 60
             progress(f"[{done}/{len(tasks)}] {profile} {item.scenario_id}: {best_text} ({minutes:.1f} min)")
 
+    # The progress count starts after the tasks finished earlier.
+    first = len(measured) + 1
     if workers == 1:
         # In-process: simplest to debug, and what the tests use.
-        for done, (profile, item) in enumerate(tasks, start=1):
+        for done, (profile, item) in enumerate(pending, start=first):
             record(done, profile, item, measure(profile, item.scenario, config))
-    else:
+    elif pending:
         # Worker processes; results are stored by key, so completion order does not matter.
         with ProcessPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(measure, profile, item.scenario, config): (profile, item) for profile, item in tasks}
-            for done, future in enumerate(as_completed(futures), start=1):
+            futures = {pool.submit(measure, profile, item.scenario, config): (profile, item) for profile, item in pending}
+            for done, future in enumerate(as_completed(futures), start=first):
                 profile, item = futures[future]
                 record(done, profile, item, future.result())
 
@@ -490,12 +528,13 @@ def run_labels(
         diag.CANDIDATE_FIELDS,
         diag.candidate_rows(measured, profiles, scenarios, catalog),
     )
-    manifest = build_manifest(profiles, scenarios, config, catalog, families, count, seed, quick)
     diag.write_json(output_dir / "manifest.json", diag.json_ready(manifest))
     summary = summarize(measured, profiles, scenarios, catalog)
     diag.write_json(output_dir / "summary.json", diag.json_ready(summary))
     with (output_dir / "report.md").open("x", encoding="utf-8") as stream:
         stream.write(render_report(summary, manifest))
+    # The outputs are complete, so the checkpoint is no longer needed.
+    checkpoint.remove()
     return summary
 
 
@@ -538,6 +577,11 @@ def main(argv: list[str] | None = None) -> int:
         help="worker processes (default: CPU count minus one)",
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue a stopped run of the same command from its '<output>.checkpoint' folder",
+    )
+    parser.add_argument(
         "--quick",
         action="store_true",
         help=f"{QUICK_COUNT} continuous scenarios, one stress-drift scenario and {QUICK_SYMBOLS:,} symbols; not for analysis",
@@ -573,6 +617,7 @@ def main(argv: list[str] | None = None) -> int:
         workers=args.workers,
         quick=args.quick,
         progress=lambda line: print(line, flush=True),
+        resume=args.resume,
     )
     # Short console summary; the full table is in report.md.
     for profile, families in summary.items():

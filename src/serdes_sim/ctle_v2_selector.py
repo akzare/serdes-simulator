@@ -40,6 +40,10 @@ Usage (the output directory must not exist yet):
 
     python -m serdes_sim.ctle_v2_selector --labels data/ml_equalizer/v2-stage1b-diagnostic \
         data/ml_equalizer/v2-stage2-labels --output <new folder>
+
+Each finished scenario is kept in '<output>.checkpoint'. If the run stops,
+repeat the same command with --resume to evaluate only the scenarios still
+missing.
 """
 
 from __future__ import annotations
@@ -65,6 +69,7 @@ from . import ctle_v2_analysis as stage1a_analysis
 from . import ctle_v2_diagnostic as stage1a
 from . import ctle_v2_validation_labels as labels
 from . import ctle_v2b_diagnostic as diag
+from .ctle_v2_checkpoint import Checkpoint
 from .ctle_benchmark_v2 import (
     RECEIVER_PROFILES,
     CandidateEvaluationV2,
@@ -700,11 +705,17 @@ def run_selector_diagnostic(
     quick: bool = False,
     evaluate: Evaluate = evaluate_scenario,
     progress: Callable[[str], None] | None = print,
+    resume: bool = False,
 ) -> dict[str, object]:
     """Evaluate the selector on every scenario of the label runs and write the outputs. Returns the summary.
 
     Outputs: predictions.csv (one row per profile, scenario and design),
     manifest.json, summary.json and report.md.
+
+    Each finished scenario is also kept in '<output_dir>.checkpoint' (see
+    ctle_v2_checkpoint). If the run stops, rerun it with resume=True (the
+    command's --resume) to evaluate only the scenarios still missing. The
+    folder is deleted once the outputs are written.
     """
     output_dir = Path(output_dir)
     # Fail before any work if the results could not be written.
@@ -766,6 +777,14 @@ def run_selector_diagnostic(
     rows: list[dict[str, object]] = []
     start = time.perf_counter()
 
+    # The manifest, plus the scenarios to evaluate, is the run's fingerprint:
+    # a checkpoint is resumed only with identical inputs, settings and versions.
+    manifest = build_manifest(runs, profiles, designs, with_oracle, quick)
+    fingerprint = {"manifest": manifest, "scenarios": [run.items[index].scenario_id for run, index in tasks]}
+    checkpoint = Checkpoint.open(output_dir, diag.json_ready(fingerprint), resume)
+    # Scenario outcomes finished by an earlier, stopped run (scenario IDs are unique across the runs).
+    finished = checkpoint.load()
+
     def record(done: int, run_number: int, index: int, outcome: ScenarioOutcome) -> None:
         """Score one scenario's outcome against its labels and print a progress line."""
         run = runs[run_number]
@@ -788,17 +807,42 @@ def run_selector_diagnostic(
     for run, index in tasks:
         item = run.items[index]
         jobs.append(((run_numbers[id(run)], index), (item.scenario, item.scenario_id, run.config, profiles, designs, with_oracle)))
+    # Score the outcomes finished earlier first (cheap), then evaluate the rest.
+    pending = []
+    done = 0
+    for (run_number, index), arguments in jobs:
+        scenario_id = runs[run_number].items[index].scenario_id
+        if scenario_id in finished:
+            outcome = finished.pop(scenario_id)
+            # A damaged checkpoint would give an outcome of another type.
+            if not isinstance(outcome, ScenarioOutcome):
+                raise ValueError(f"{checkpoint.folder}: task {scenario_id!r} is not a scenario outcome")
+            done += 1
+            record(done, run_number, index, outcome)
+        else:
+            pending.append(((run_number, index), arguments))
+    # Every checkpoint file must belong to one of this run's scenarios.
+    if finished:
+        raise ValueError(f"{checkpoint.folder} holds unknown tasks: {', '.join(sorted(finished))}")
+
+    def finish(run_number: int, index: int, outcome: ScenarioOutcome) -> None:
+        """Keep a newly evaluated outcome in the checkpoint, then score it."""
+        nonlocal done
+        checkpoint.save(runs[run_number].items[index].scenario_id, outcome)
+        done += 1
+        record(done, run_number, index, outcome)
+
     if workers == 1:
         # In-process: simplest to debug, and what the tests use.
-        for done, ((run_number, index), arguments) in enumerate(jobs, start=1):
-            record(done, run_number, index, evaluate(*arguments))
-    else:
+        for (run_number, index), arguments in pending:
+            finish(run_number, index, evaluate(*arguments))
+    elif pending:
         # Worker processes; results are matched to their task, so completion order does not matter.
         with ProcessPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(evaluate, *arguments): task for task, arguments in jobs}
-            for done, future in enumerate(as_completed(futures), start=1):
+            futures = {pool.submit(evaluate, *arguments): task for task, arguments in pending}
+            for future in as_completed(futures):
                 run_number, index = futures[future]
-                record(done, run_number, index, future.result())
+                finish(run_number, index, future.result())
 
     # Rows in a stable order: profile, scenario (in label-run order), design.
     position = {item.scenario_id: k for k, item in enumerate(item for run in runs for item in run.items)}
@@ -807,13 +851,14 @@ def run_selector_diagnostic(
     # Write the four outputs.
     output_dir.mkdir(parents=True, exist_ok=False)
     diag.write_csv(output_dir / "predictions.csv", PREDICTION_FIELDS, rows)
-    manifest = build_manifest(runs, profiles, designs, with_oracle, quick)
     diag.write_json(output_dir / "manifest.json", diag.json_ready(manifest))
     summary = summarize(rows, profiles, design_names)
     diag.write_json(output_dir / "summary.json", diag.json_ready(summary))
     with (output_dir / "report.md").open("x", encoding="utf-8") as stream:
         # json_ready turns NaN and infinity into None, which the report prints as "n/a".
         stream.write(render_report(diag.json_ready(summary), manifest))
+    # The outputs are complete, so the checkpoint is no longer needed.
+    checkpoint.remove()
     return summary
 
 
@@ -845,6 +890,11 @@ def main(argv: list[str] | None = None) -> int:
         help="worker processes (default: CPU count minus one)",
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue a stopped run of the same command from its '<output>.checkpoint' folder",
+    )
+    parser.add_argument(
         "--quick",
         action="store_true",
         help=f"{QUICK_SCENARIOS_PER_FAMILY} scenario per family and profiles {','.join(QUICK_PROFILES)}; not for analysis",
@@ -865,6 +915,7 @@ def main(argv: list[str] | None = None) -> int:
         workers=args.workers,
         quick=args.quick,
         progress=lambda line: print(line, flush=True),
+        resume=args.resume,
     )
     # Short console summary: the gate per profile; the full tables are in report.md.
     gate = summary["gate"]
