@@ -168,8 +168,10 @@ and the design docs.
 - **Never commit:**
   - `data/`;
   - the third-party PDFs in `docs/design_doc/`;
-  - the user's own untracked notes there: `ML_EQUALIZER_ALGORITHM_AND_MODEL.md`,
-    `ML_EQUALIZER_PHASES.md` and `ML-CTLE-selection-expert-opinion-and-next-steps.md`.
+  - the user's own untracked notes there: `ML_EQUALIZER_PHASES.md` and
+    `ML-CTLE-selection-expert-opinion-and-next-steps.md`.
+    (`ML_EQUALIZER_ALGORITHM_AND_MODEL.md` is tracked since Stage 2, at the
+    user's request; keep it updated like the other docs.)
 
 ## Status snapshot (2026-12-30)
 
