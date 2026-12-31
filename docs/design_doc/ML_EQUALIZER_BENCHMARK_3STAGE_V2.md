@@ -1,14 +1,19 @@
-# Three-stage CTLE benchmark V2 (Stages 1a and 1b)
+# Three-stage CTLE benchmark V2 (Stages 1a, 1b and 2)
 
 ## Status and scope
 
 This document defines two benchmark profiles of the
-[V2 plan](ML_EQUALIZER_V2_PLAN.md):
+[V2 plan](ML_EQUALIZER_V2_PLAN.md), and the Stage 2 physics selector that
+is scored on them:
 
 | Profile | Stage | Content |
 |---|---|---|
 | `ml-equalizer-3stage-sim-v2` | 1a | The receiver model below and the 625-candidate catalog |
 | `ml-equalizer-3stage-sim-v2b` | 1b | Stage 1a plus the rest of the plan's section 5.1 and a 1,715-candidate catalog ([Stage 1b profile](#stage-1b-profile-ml-equalizer-3stage-sim-v2b)) |
+
+Stage 2 adds no benchmark profile. Its selector picks a CTLE from a short
+reference acquisition and is scored on Stage 1b labels
+([Stage 2](#stage-2-physics-selector-v2-physics-selector-v1)).
 
 Stage 1a changes the receiver model of
 [benchmark V1](ML_EQUALIZER_BENCHMARK_3STAGE_V1.md) where the
@@ -30,6 +35,9 @@ lives in new modules:
 | `serdes_sim.ctle_v2_range_probe` | Catalog-range probe (it led to the 1,715-candidate catalog) |
 | `serdes_sim.ctle_v2b_diagnostic` | Stage 1b diagnostic command |
 | `serdes_sim.ctle_v2b_analysis` | Analysis of a finished Stage 1b run (one folder, or the folders of a run split by profile) |
+| `serdes_sim.ctle_physics_v2` | Stage 2 physics selector: reference acquisition, pulse and noise fits, figure of merit, oracle |
+| `serdes_sim.ctle_v2_validation_labels` | Stage 2 validation labels: two more scenario families, measured with the Stage 1b benchmark |
+| `serdes_sim.ctle_v2_selector` | Stage 2 diagnostic and gate: the selector against the labels |
 
 Like V1, every block is a behavioral, linear model. None of it is a
 transistor-level design, a device codebook or a CMIS compliance test.
@@ -610,6 +618,175 @@ changes. The sections and commands are in
 analysis: the gate's headroom per profile and catalog, and the mean regret of
 the reference CTLE, the leave-one-out constant and loss table, and
 coarse-to-fine, all in the `extended` family.
+
+## Stage 2: physics selector (`v2-physics-selector-v1`)
+
+The selector chooses a CTLE without measuring every candidate (V2 plan,
+sections 5.2 and 5.3). The receiver records a known pattern at a few
+reference settings, fits the pulse and the noise from those records, and
+predicts the eye SNR of all 1,715 candidates with a closed-form figure of
+merit, as COM does. The code is `serdes_sim.ctle_physics_v2`.
+
+```mermaid
+flowchart LR
+    acq["Reference acquisition<br/>A, A/2, B, C<br/>interleaved, 17,600 symbols"] --> fit["Pulse fit<br/>per setting"]
+    fit --> rlm["RLM estimate"]
+    fit --> tr["T/2 pulse of A,<br/>moved to every candidate<br/>by H_c / H_A"]
+    tr --> lock["Lock per candidate<br/>(evaluator's rule)"]
+    fit --> split["Noise split<br/>(5 sources, NNLS)"]
+    lock --> fom["Figure of merit<br/>per candidate"]
+    split --> fom
+    rlm --> fom
+    fom --> pick["Choice: the best prediction"]
+```
+
+### What the selector knows
+
+| Knows | Does not know |
+|---|---|
+| The known pattern and its own samples | The channel and its loss |
+| The catalog's nominal design (zeros, poles, AFE) | The noise levels and the crosstalk |
+| The receiver profile (FFE, DFE, lock rule) | The jitter and the PVT corner |
+
+### Reference acquisition
+
+The transmitter sends a known PRBS13 pattern, Gray-coded to PAM4. The
+receiver visits four settings in turn:
+
+| Setting | CTLE | Sampling | Purpose |
+|---|---|---|---|
+| A | `ctle-S0-L2-M2-H2` (the reference CTLE) | Its lock | The pulse |
+| A/2 | The same | Half a UI later | With A, a T/2-spaced pulse |
+| B | `ctle-S0-L2-M2-H-2` (high stage at its strongest code) | Its lock | Input noise against HF-stage noise |
+| C | `ctle-S0-L-2-M-2-H2` (low and mid stages at their strongest codes) | Its lock | A third noise shaping |
+
+Each visit discards 100 symbols (settling and relock), then records 1,000.
+Four rounds of four visits make 4 × 4 × 1,100 = **17,600 symbols**. The
+plan's three-setting design (A, A/2, B) takes 13,200.
+
+The settings are interleaved because aggressor clocks drift. At 100 ppm, a
+contiguous burst of 4,200 symbols sees only 0.42 UI of drift, and each burst
+starts at a different, random aggressor phase. Interleaved segments let every
+setting see the same phases, so their noise records can be compared.
+
+The simulated acquisition (`simulate_acquisition`) uses the evaluator's own
+signal model and the scenario's truth. Its random streams come from their own
+`SeedSequence` (the scenario's seed entropy plus marker 22), so the
+evaluator's streams and labels do not change. A drifting aggressor starts at a
+random phase.
+
+### Models
+
+| Step | Model |
+|---|---|
+| Pulse fit | Least squares on the known pattern: free taps from −4 to +40 UI, then a sum of exponentials (5, 20 and 80 UI) out to +200 UI |
+| RLM | One extra regressor for the inner levels, at A, B and C |
+| Transfer | A's T/2 pulse times H_c(f) / H_A(f) of the nominal design (the AFE cancels) |
+| Timing | The evaluator's lock rule (Mueller–Müller or bang-bang) on each rebuilt pulse, at 1/64 UI |
+| Noise split | Residual autocorrelation, lags 0–3, at A, B and C: 12 equations, 5 non-negative variances (input, crosstalk with a flat coupling, HF stage, post-CTLE, TX) |
+| Figure of merit | The Wiener FFE (with an ideal-feedback DFE for P4) of each profile, then the SNR of the three eyes from the RLM levels; the score is the smallest |
+
+The **oracle** (`oracle_inputs`) runs the same figure of merit on the true
+pulses and noise. Its regret is the model error alone; the selector's regret
+adds the estimation error.
+
+### Design choices
+
+Development probes chose the design. They scored regret against the oracle
+on our own crosstalk-heavy scenarios, not against the labels, so they are
+not the gate.
+
+| Choice | Probe result (mean regret against the oracle, dB) |
+|---|---|
+| Add C (four settings) | P1 0.015, P3 0.031, P4 0.024; the best three-setting design: 0.086, 0.100, 0.078 |
+| Interleave the settings | With a random aggressor phase: P4 0.062 (max 0.235) interleaved (4 × 1,000) against 0.103 (max 0.36) contiguous (1 × 4,000) |
+| Keep 4 × 1,000 symbols | P4: 0.071 at 4 × 1,000, 0.056 at 8 × 1,000 and at 16 × 1,000; the maximum stays 0.197 |
+| Keep the flat crosstalk shape | NEXT, FEXT or the true shape changed P4's mean by at most 0.01 dB, and raised its maximum from 0.235 to 0.375 dB |
+
+The remaining P4 error comes from the noise split. In the two worst P4 cases
+(high loss with crosstalk), the true pulses with the estimated noise still
+gave 0.20–0.24 dB of regret; the estimated pulses with the true noise gave
+0.00–0.06 dB. A longer acquisition does not remove it.
+
+### Validation labels (`v2-stage2-labels-v1`)
+
+`python -m serdes_sim.ctle_v2_validation_labels` measures all 1,715
+candidates with the Stage 1b benchmark on two more families. Both have
+drifting aggressors (100 ppm), as the Stage 1b analysis advised.
+
+| Family | Scenarios | IDs | Content |
+|---|---|---|---|
+| `continuous` | 32 | `cont-01` … `cont-32` | Every factor at a continuous value, by Latin hypercube sampling (seed 2027) |
+| `stress-drift` | 24 | `sdrift-<variant>-<center ID>` | The Stage 1b stress centers and variants with drifting aggressors (the `xt-drift` variant is then the center itself) |
+
+The continuous factors:
+
+| Factor | Range | Factor | Range |
+|---|---|---|---|
+| Loss at Nyquist | 12–28 dB | HF-stage noise σ_HF | 0.7–3 mV |
+| Skin-effect share | 0.35–0.65 | RLM | 0.92–1.0 |
+| Input noise | 2–5 mV | SNR_TX | 29–33 dB |
+| Post-CTLE noise | 1–2 mV | Random jitter | 0–0.02 UI rms |
+| ICN | −1 to 3 mV (≤ 0: no aggressors; 8 of 32) | | |
+
+The output files have the Stage 1b layout. Run time: 56 scenarios × 4
+profiles × 1,715 candidates is 384,160 evaluations, about 5.5 CPU-hours.
+
+### Selector diagnostic (`v2-stage2-selector-diagnostic-v1`)
+
+`python -m serdes_sim.ctle_v2_selector` reads label runs (the Stage 1b run
+and the Stage 2 labels) and measures no candidate. For every scenario it:
+
+1. rebuilds the scenario with the code that declared it, and checks it against
+   its manifest entry;
+2. simulates one acquisition per lock rule (P1–P3: Mueller–Müller, P4:
+   bang-bang) and design;
+3. runs the selector for every profile and design, and the oracle (unless
+   `--no-oracle`);
+4. scores each choice against the labels.
+
+**Regret** is the best label minus the label of the chosen candidate, in dB.
+
+| Metric | Meaning |
+|---|---|
+| Regret | Mean, 95th percentile, maximum, and scenarios above 0.2 and 0.5 dB |
+| Top-5 regret | The best label among the five best predictions (physics plus five measurements) |
+| Spearman, bias | Rank correlation and mean difference of predictions and labels |
+| Lock error | Predicted against measured lock offset, UI |
+| Condition, residual | The noise split's condition number and unexplained share |
+| RLM error | Estimated minus true RLM |
+| Oracle regret | The figure of merit's model error alone |
+| Baselines | The reference CTLE, coarse-to-fine (replayed on the labels), and a loss lookup table (one CTLE per loss from the Stage 1b `extended` family, leave one out) |
+
+**Gate** (plan section 9): for every profile, the four-setting design's mean
+regret over the validation families (`extended`, `continuous`,
+`stress-drift`) is at most 0.1 dB, and no choice has an invalid label. The
+`base` and `stress` families are reported with a caveat: their aggressors keep
+a fixed phase, and the best label there often exploits that phase (the Stage
+1b finding), which a model of averaged crosstalk cannot see.
+
+| File | Content |
+|---|---|
+| `predictions.csv` | One row per profile, scenario and design: choice, regret, diagnostics, baselines |
+| `manifest.json` | Versions, label runs, design settings, acquisition lengths, operation counts |
+| `summary.json` | Statistics per profile, design and family, and the gate |
+| `report.md` | The gate, then regret, baselines and diagnostics per profile |
+
+### Cost
+
+| Method | Symbols before the choice | Operations |
+|---|---|---|
+| Physics, four settings | 17,600 | About 540 million multiply-accumulates for 1,715 candidates (P1 538M, P3 546M); per candidate, the lock window takes 266 thousand of 317 thousand |
+| Physics, three settings | 13,200 | About the same |
+| Coarse-to-fine | 100,000 per evaluation (81 coarse points plus up to 80 neighbors) | A full equalizer training per evaluation |
+
+The catalog model (nominal transfer ratios and noise shapes) is a table of
+the CTLE design. Building it takes about a minute per worker process, once;
+it is not part of the selector's cost.
+
+Run time: the oracle takes 26–56 s per scenario and lock rule, the selector
+a few seconds per scenario. For the 128 scenarios of both label runs that is
+about 2–4 CPU-hours with the oracle, and well under an hour without.
 
 ## Out of scope
 

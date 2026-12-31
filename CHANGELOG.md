@@ -20,6 +20,14 @@
 - `examples/ml_results_figure.py`: draws the README's Stage 1b results figure (`docs/figures/ml_stage1b_results.png`) from a finished run, through `ctle_v2b_analysis`: the gate's headroom per profile and catalog, and the mean regret of four ways of choosing the CTLE against the V2 target. Tested in `tests/test_ml_results_figure.py`.
 - `ctle_v2b_diagnostic`: corrected description of the `refl-echo` stress variant (the echo is inside the FFE span of P2 and P3). Text only: it appears in the manifest and the report, never in a seed or a score.
 
+**ML equalizer V2, Stage 2: physics selector `v2-physics-selector-v1`** (no benchmark change: the Stage 1b profile and its labels stay as they are)
+- `ctle_physics_v2`: the physics selector. A simulated reference acquisition (PRBS13 at four settings, A, A/2, B and C, in four interleaved rounds of 100 settle plus 1,000 recorded symbols: 17,600 symbols, with its own random streams), a least-squares pulse fit with an exponential tail, an RLM estimate, the T/2 pulse of A moved to every candidate by the nominal response ratio, each candidate's lock by the evaluator's rule, a non-negative noise split over five sources, and a closed-form figure of merit (Wiener FFE, ideal-feedback DFE). Also the oracle (the same figure of merit on the true pulses and noise) and an operation count.
+- `ctle_v2_validation_labels`: Stage 2 validation labels with the Stage 1b benchmark, in the Stage 1b file layout: 32 `continuous` scenarios (Latin hypercube over nine factors) and 24 `stress-drift` scenarios (the Stage 1b stress variants with drifting aggressors).
+- `ctle_v2_selector`: the Stage 2 diagnostic and gate. It rebuilds every labeled scenario and checks it against its manifest, runs the four-setting and three-setting designs and the oracle, and reports regret, top-5 regret, rank correlation, bias, lock error, noise-split conditioning and RLM error, next to the reference CTLE, coarse-to-fine (replayed on the labels) and a leave-one-out loss table. The gate: mean regret at most 0.1 dB per profile on the `extended`, `continuous` and `stress-drift` families, with no invalid choice.
+
+**Documentation (Stage 2)**
+- `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 2 selector, its design choices, the validation labels, the diagnostic and its cost; Stage 2 commands in `ML_EQUALIZER_COMMANDS.md`.
+
 **Documentation (Stage 1b)**
 - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 1b profile and diagnostic; Stage 1b commands in `ML_EQUALIZER_COMMANDS.md`.
 - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 1b analysis, and the corrected `refl-echo` description.

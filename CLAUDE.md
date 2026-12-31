@@ -27,6 +27,9 @@ and the design docs.
   | `ctle_v2_range_probe.py` | Catalog-range probe: do the stages need more peaking? |
   | `ctle_v2b_diagnostic.py` | Stage 1b diagnostic and gate (three scenario families, 1,715 candidates) |
   | `ctle_v2b_analysis.py` | Reusable analysis of a Stage 1b run (one folder or a run split by profile) |
+  | `ctle_physics_v2.py` | Stage 2 physics selector: reference acquisition (A, A/2, B, C), pulse and noise fits, figure of merit, oracle |
+  | `ctle_v2_validation_labels.py` | Stage 2 labels: `continuous` (Latin hypercube) and `stress-drift` families, Stage 1b layout |
+  | `ctle_v2_selector.py` | Stage 2 diagnostic and gate: the selector against the labels |
 
 - Read these first, all in `docs/design_doc/`:
   - `ML_EQUALIZER_V2_PLAN.md`
@@ -133,8 +136,8 @@ and the design docs.
 - Claude edits on Windows (PowerShell). The user runs long jobs in WSL with its
   own `.venv` (`python3 -m ...`); see "Environment setup" in
   `ML_EQUALIZER_COMMANDS.md`.
-- Full suite: `python -m pytest -q`. It takes 6–7 minutes; on 2026-12-30
-  (with the Stage 1b analysis) the result was 423 passed, 1 skipped.
+- Full suite: `python -m pytest -q`. It takes 7–8 minutes; on 2026-12-30
+  (with the Stage 2 modules) the result was 511 passed, 1 skipped.
 - Windows quirks:
   - run scripts that print non-ASCII text with `python -X utf8`;
   - `pandas` is not installed;
@@ -171,7 +174,11 @@ and the design docs.
 ## Status snapshot (2026-12-30)
 
 **Merged.** Stage 1a (PR #6), then the Stage 1a analysis tool and the range
-probe (PR #7).
+probe (PR #7), then Stage 1b with its analysis, doc rewrites and README
+figure (PR #8, squash 97eaf37).
+
+**In progress: Stage 2** on branch `v2-stage2-physics-selector` (code, tests
+and docs written; data not run yet). See "Stage 2 design" below.
 
 **Results so far** (mean oracle headroom over `ctle-S0-L2-M2-H2`):
 
@@ -183,12 +190,8 @@ probe (PR #7).
 - **Range probe: widen.** Codes −1 and −2 below every stage gave P1 0.35 dB
   and P4 0.10 dB on average. User decision: all three stages at codes −2..4
   (5 × 7³ = 1,715 candidates), shelf unchanged.
-- **Stage 1b** (branch `v2-stage1b-extended-profile`, benchmark
-  `ml-equalizer-3stage-sim-v2b`): the code is commit ebd9352 and its PR is
-  open. The user's run is in `data/ml_equalizer/v2-stage1b-diagnostic` and
-  is analyzed. Later commits add `ctle_v2b_analysis`, the `refl-echo`
-  description fix, the doc rewrites (commands, proposal, README) and the
-  README results figure.
+- **Stage 1b** (benchmark `ml-equalizer-3stage-sim-v2b`): the user's run is
+  in `data/ml_equalizer/v2-stage1b-diagnostic` and is analyzed.
 
 **Stage 1b findings:**
 
@@ -208,8 +211,20 @@ probe (PR #7).
 - The CTLE choice decides pass or fail at 11 dB in 0–5 of 24 scenarios per
   profile and family.
 
-**Next: Stage 2**, the physics selector (plan §5.2–5.3), on a new branch
-after the Stage 1b PR is merged. From the analysis: use drifting aggressors
-in its labels, validate on continuous channel values, report the loss lookup
-table as a baseline, and expect P4 to be where a selector can beat search on
-quality.
+**Stage 2 design** (`v2-physics-selector-v1`, settled by scratch probes):
+
+- Four reference settings, A = `ctle-S0-L2-M2-H2`, A/2 (half a UI later),
+  B = `ctle-S0-L2-M2-H-2`, C = `ctle-S0-L-2-M-2-H2`, in four interleaved
+  rounds of 100 + 1,000 symbols (17,600 in all). Interleaving is needed
+  because drifting aggressors make separate bursts see different phases.
+- Flat crosstalk shape; NNLS noise split on lags 0–3. P4's remaining error
+  (mean about 0.06–0.07 dB against the oracle in probes) is a split bias, not
+  noise: longer acquisitions do not remove it.
+- The 1,715-candidate noise model takes about 70 s per process to build
+  (cached); tests use a 54-candidate subset.
+- Gate: the four-setting design's mean regret ≤ 0.1 dB per profile on the
+  `extended`, `continuous` and `stress-drift` families, with no invalid choice.
+  `base` and `stress` are reported with the fixed-phase caveat.
+- User runs next: `ctle_v2_validation_labels` (about 5.5 CPU-hours), then
+  `ctle_v2_selector` on the Stage 1b run plus the new labels (commands doc,
+  section 7).

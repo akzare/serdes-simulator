@@ -49,6 +49,8 @@ flowchart LR
     S1A -->|check against| S1B
     S1B --> A2["Stage 1b analysis<br/>analysis.md"]
     S1B --> F2["README figure<br/>docs/figures"]
+    S1B -->|labels| SEL["Stage 2 selector<br/>v2-stage2-selector"]
+    L2["Stage 2 labels<br/>v2-stage2-labels"] -->|labels| SEL
 ```
 
 All folders are under `data/ml_equalizer/`.
@@ -58,6 +60,8 @@ All folders are under `data/ml_equalizer/`.
 | 1a | `ctle_v2_diagnostic` | Does the CTLE choice matter? | 10–15 min | Gate passed, all profiles (2026-12-29) |
 | Probe | `ctle_v2_range_probe` | Do the stages need more peaking? | 15–20 min | Widen to codes −2..4 (2026-12-29) |
 | 1b | `ctle_v2b_diagnostic` | Does it still matter with the new impairments? | 2–3 h | Gate passed, all profiles (2026-12-30) |
+| 2 | `ctle_v2_validation_labels` | Labels for two more scenario families | 1.5–2.5 h | Not run yet |
+| 2 | `ctle_v2_selector` | Can physics pick the CTLE from a 17,600-symbol acquisition? | About 1 h | Not run yet |
 
 Times are for an 8-core machine.
 
@@ -570,3 +574,111 @@ python3 examples/ml_results_figure.py data/ml_equalizer/v2-stage1b-diagnostic
 
 For a split run, give both folders, as in Step 4. `--output` writes the PNG
 somewhere else.
+
+## 7. V2 Stage 2: can physics pick the CTLE?
+
+The physics selector records a known pattern at four reference CTLE settings
+(17,600 symbols), fits the pulse and the noise, and predicts the eye SNR of
+all 1,715 candidates. It is scored against labels: the full evaluator's score
+of every candidate. The model is in the
+[benchmark definition](ML_EQUALIZER_BENCHMARK_3STAGE_V2.md#stage-2-physics-selector-v2-physics-selector-v1).
+
+| Item | Value |
+|---|---|
+| Selector | `v2-physics-selector-v1` (four settings: A, A/2, B, C) |
+| New labels | 32 `continuous` scenarios (Latin hypercube) and 24 `stress-drift` scenarios (the stress variants with drifting aggressors): 384,160 evaluations |
+| Gate | For every profile, the four-setting design's mean regret is at most 0.1 dB over the `extended`, `continuous` and `stress-drift` families, and no choice has an invalid label |
+| Regret | The best label minus the label of the chosen candidate, in dB |
+
+Two commands: first the new labels, then the selector diagnostic, which reads
+them together with the Stage 1b run.
+
+**Step 1: check the code.**
+
+```powershell
+python -m pytest tests/test_ctle_physics_v2.py tests/test_ctle_v2_validation_labels.py tests/test_ctle_v2_selector.py -q
+python -m serdes_sim.ctle_v2_validation_labels --help
+python -m serdes_sim.ctle_v2_selector --help
+```
+
+```bash
+python3 -m pytest tests/test_ctle_physics_v2.py tests/test_ctle_v2_validation_labels.py tests/test_ctle_v2_selector.py -q
+python3 -m serdes_sim.ctle_v2_validation_labels --help
+python3 -m serdes_sim.ctle_v2_selector --help
+```
+
+**Step 2: quick label run (3–5 minutes).** Two continuous scenarios and one
+stress-drift scenario, 4,000-symbol streams. It writes
+`data/ml_equalizer/v2-stage2-labels-quick`.
+
+```powershell
+python -m serdes_sim.ctle_v2_validation_labels --quick
+```
+
+```bash
+python3 -m serdes_sim.ctle_v2_validation_labels --quick
+```
+
+**Step 3: main label run (1.5–2.5 hours).** About 5.5 CPU-hours.
+
+```powershell
+python -m serdes_sim.ctle_v2_validation_labels --output data\ml_equalizer\v2-stage2-labels
+```
+
+```bash
+nohup python3 -m serdes_sim.ctle_v2_validation_labels \
+  --output data/ml_equalizer/v2-stage2-labels > ~/stage2-labels.log 2>&1 &
+tail -f ~/stage2-labels.log
+```
+
+**Step 4: quick selector run (about 5 minutes).** The first scenario of each
+family, profiles P1 and P4. Each worker first builds the catalog's noise
+model (about a minute, once).
+
+```powershell
+python -m serdes_sim.ctle_v2_selector --quick `
+  --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels-quick
+```
+
+```bash
+python3 -m serdes_sim.ctle_v2_selector --quick \
+  --labels data/ml_equalizer/v2-stage1b-diagnostic data/ml_equalizer/v2-stage2-labels-quick
+```
+
+**Step 5: main selector run (about 1 hour).** All 128 scenarios of both label
+runs, all four profiles, both designs, with the oracle (about 2–4 CPU-hours,
+most of it the oracle). `--output` is required.
+
+```powershell
+python -m serdes_sim.ctle_v2_selector `
+  --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels `
+  --output data\ml_equalizer\v2-stage2-selector
+```
+
+```bash
+nohup python3 -m serdes_sim.ctle_v2_selector \
+  --labels data/ml_equalizer/v2-stage1b-diagnostic data/ml_equalizer/v2-stage2-labels \
+  --output data/ml_equalizer/v2-stage2-selector > ~/stage2-selector.log 2>&1 &
+tail -f ~/stage2-selector.log
+```
+
+Options:
+
+| Option | Effect |
+|---|---|
+| `--no-oracle` | Skips the oracle (the figure of merit on the true pulses and noise). Takes minutes instead of an hour, but the report then has no model-error column |
+| `--profiles P1,P4` | Only these profiles (every label run must have them) |
+| `--workers N` | Worker processes (default: CPU count minus one) |
+
+Outputs of Step 5:
+
+| File | Content |
+|---|---|
+| `report.md` | The gate, then regret, baselines and model diagnostics per profile. Read this first |
+| `summary.json` | Every number in the report |
+| `predictions.csv` | One row per profile, scenario and design (128 × 4 × 2 = 1,024 rows): choice, regret, top-5 regret, rank correlation, bias, lock error, noise split, RLM, oracle and baselines |
+| `manifest.json` | Versions, label runs, design settings, acquisition lengths, operation counts |
+
+The `base` and `stress` families have aggressors at a fixed phase, so their
+regret is reported but is not part of the gate (see the benchmark
+definition).
