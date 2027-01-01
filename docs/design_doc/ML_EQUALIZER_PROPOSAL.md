@@ -2,8 +2,8 @@
 
 **Revision 3, 2026-12-31.** V1 is finished. In V2 the benchmark and the
 physics selector (Stage 2) are done, and the Stage 2 gate passed. The fast
-evaluator (Stage 3) is next. This is a simulator study: no result here is a
-hardware claim.
+evaluator (Stage 3) is built, with its gate fixed before the run; the run is
+next. This is a simulator study: no result here is a hardware claim.
 
 | For | Read |
 |---|---|
@@ -292,9 +292,11 @@ flowchart LR
     S1a --> S1b["1b Benchmark"]
     S1b --> S2["2 Physics selector"]
     S2 --> S3["3 Fast evaluator"]
-    S3 --> S4["4 Dataset v2"]
-    S4 --> S5["5 ML gate and MLP"]
+    S3 --> G5{"5 ML gate:<br/>baud-rate physics<br/>on existing labels"}
+    G5 -- "profiles with room" --> S4["4 Dataset v2"]
+    S4 --> S5["5 Correction MLP"]
     S5 --> S6["6 Fallback"]
+    G5 -- "no room: no ML" --> S6
     S6 --> S7["7 Freeze and holdout"]
     classDef done fill:#d4edda,stroke:#2e7d32
     classDef next fill:#fff3cd,stroke:#b7950b
@@ -302,15 +304,19 @@ flowchart LR
     class S3 next
 ```
 
+The ML gate runs right after Stage 3, on the labels that already exist, and
+before any new dataset is made (plan §9.1, item 6).
+
 | Stage | Content | Exit gate | Status |
 |---|---|---|---|
 | 0 | Baselines on the saved V1 data | Reproduces the plan's V1 numbers | Not built |
 | 1a | Shelf, AFE, P1–P4, crosstalk through the CTLE, clock recovery | Mean headroom ≥ 0.5 dB for one profile, 625 candidates | Passed: 1.08–2.98 dB |
 | 1b | Reflections, TX terms, σ_HF, jitter, aggressor clock drift, PVT; 1,715 candidates | The same gate on the `extended` family, 1,715 candidates | Passed: 0.94–2.74 dB |
 | 2 | Physics selector | Mean top-1 regret ≤ 0.1 dB on validation | Passed: 0.024–0.060 dB |
-| 3 | Fast evaluator | At most 0.05 dB added mean regret | Next |
-| 4 | Dataset v2 (section 10) | Manifest, leakage and factor-correlation checks | — |
-| 5 | ML gate, then the correction MLP | Gate: baud-rate physics mean regret ≥ 0.1 dB, else no ML. Exit: H_ML on validation | — |
+| 3 | Fast evaluator (settings fixed in plan §9.1 before any run) | At most 0.05 dB added mean regret, for two tasks: choosing among the physics top 5, and the full coarse-to-fine search | Built; the run is next |
+| 5 (gate) | ML headroom gate: baud-rate physics (A, B, C; no A/2) on the existing labels | Mean regret ≥ 0.1 dB for a profile, else no ML for it: go to the fallback and the fresh holdout | — |
+| 4 | Dataset v2 (section 10), only for the profiles the gate leaves open | Manifest, leakage and factor-correlation checks | — |
+| 5 | The correction MLP, for those profiles | H_ML on validation | — |
 | 6 | Fallback rule | Fallback and failure rates on validation | — |
 | 7 | Freeze; holdout and stress tests | The pass bar (section 12) | — |
 

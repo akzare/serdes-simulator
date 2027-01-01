@@ -15,8 +15,8 @@ Rules for every data command:
 - **New output folder.** A command stops at once if its output folder already
   exists. Choose a new name, or delete the old folder first.
 - **Results come at the end.** Files are written when the run finishes. An
-  interrupted run must be started again, except the Stage 2 tools, which can
-  resume (`--resume`, see [Long runs](#long-runs)).
+  interrupted run must be started again, except the Stage 2 and Stage 3
+  tools, which can resume (`--resume`, see [Long runs](#long-runs)).
 - **Runs of an hour or more:** read [Long runs](#long-runs) first.
 - **Quick runs** (`--quick`) only show that a command works. Do not analyze
   their numbers.
@@ -54,6 +54,9 @@ flowchart LR
     S1B -->|labels| SEL["Stage 2 selector<br/>v2-stage2-selector"]
     L2["Stage 2 labels<br/>v2-stage2-labels"] -->|labels| SEL
     SEL -->|physics row| F2
+    S1B -->|labels| FAST["Stage 3 fast diagnostic<br/>v2-stage3-fast"]
+    L2 -->|labels| FAST
+    SEL -->|check against| FAST
 ```
 
 All folders are under `data/ml_equalizer/`.
@@ -65,9 +68,10 @@ All folders are under `data/ml_equalizer/`.
 | 1b | `ctle_v2b_diagnostic` | Does it still matter with the new impairments? | 2–3 h | Gate passed, all profiles (2026-12-30) |
 | 2 | `ctle_v2_validation_labels` | Labels for two more scenario families | 3.7 h | Done; no invalid measurement (2026-12-31) |
 | 2 | `ctle_v2_selector` | Can physics pick the CTLE from a 17,600-symbol acquisition? | 40 min | Gate passed, all profiles: mean regret 0.024–0.060 dB (2026-12-31) |
+| 3 | `ctle_v2_fast_diagnostic` | Does a short measurement (about 10,000 symbols) choose as well as the full evaluator? | About 2.5 h (estimate) | Not run yet |
 
-Times: Stages 1a and 1b on an 8-core machine; Stage 2 on a 4-core, 8-thread
-laptop with 6 workers.
+Times: Stages 1a and 1b on an 8-core machine; Stages 2 and 3 on a 4-core,
+8-thread laptop with 6 workers.
 
 ## 1. Set up the environment
 
@@ -96,8 +100,8 @@ python -m pip install -e ".[dev,ml]"
 
 ### Long runs
 
-Runs of an hour or more: the Stage 1b diagnostic and the Stage 2 labels and
-selector.
+Runs of an hour or more: the Stage 1b diagnostic, the Stage 2 labels and
+selector, and the Stage 3 fast diagnostic.
 
 **The recipe that works.** On 2026-12-31 the Stage 2 labels (224 tasks,
 225 minutes) and the selector (128 scenarios, 40 minutes) both finished
@@ -109,7 +113,7 @@ without a stop or any data loss, on a 4-core, 8-thread laptop, like this:
 | 2 | Start the keep-awake script (below) in its own PowerShell window | Windows does not sleep while that window is open. It changes no settings |
 | 3 | In a second window, activate the venv and start the run in the foreground: `python -u ... --workers 6 \| Tee-Object` | `-u` writes every progress line at once. 6 workers were as fast as 7 on this laptop. `Tee-Object` keeps a copy of the log |
 | 4 | Leave that window alone; watch the log from a third window | A Ctrl+C in the run's window stops the run |
-| 5 | If the run stops or stalls, start the same command again with `--resume` | The Stage 2 tools keep every finished task in `<output>.checkpoint/` |
+| 5 | If the run stops or stalls, start the same command again with `--resume` | The Stage 2 and Stage 3 tools keep every finished task in `<output>.checkpoint/` |
 
 ```mermaid
 flowchart TD
@@ -162,7 +166,8 @@ tail -f ~/stage2-labels.log
 
 **Is it still progressing?** With 6 workers, a label task takes about
 6 minutes per worker, so a new line comes every 1–2 minutes; the selector
-writes a line about every 20 seconds. If no line comes for 20 minutes, look
+writes a line about every 20 seconds, the Stage 3 diagnostic about every
+30 seconds (with gaps of a few minutes at hard P4 scenarios). If no line comes for 20 minutes, look
 at the workers twice, 10 seconds apart:
 
 ```powershell
@@ -186,7 +191,7 @@ once with a parser error.
 
 ## 2. Tests
 
-The full suite takes about 7 minutes:
+The full suite takes 8–10 minutes:
 
 ```powershell
 python -m pytest -q
@@ -799,3 +804,114 @@ python examples\ml_results_figure.py data\ml_equalizer\v2-stage1b-diagnostic --s
 ```bash
 python3 examples/ml_results_figure.py data/ml_equalizer/v2-stage1b-diagnostic --selector data/ml_equalizer/v2-stage2-selector
 ```
+
+## 8. V2 Stage 3: does a short measurement choose as well?
+
+A receiver measures one CTLE setting at a time, briefly, with new noise each
+time. The fast evaluator does the same: 256 symbols to settle, 2,000 to train
+the equalizer (least squares), 8,000 to measure, and new random streams for
+every measurement. Stage 3 checks that its choices are as good as those of
+the full evaluator (100,000 symbols per try). Everything below was fixed in
+[plan §9.1](ML_EQUALIZER_V2_PLAN.md#91-stage-3-pre-registration-frozen-2026-12-31-before-any-stage-3-run)
+before any run. The model is in the
+[benchmark definition](ML_EQUALIZER_BENCHMARK_3STAGE_V2.md#stage-3-fast-evaluator-v2-fast-evaluator-v1).
+
+| Item | Value |
+|---|---|
+| Fast evaluator | `v2-fast-evaluator-v1`: 10,261 symbols per try for P1 and P4, 10,262 for P2, 10,263 for P3 (settle, FFE delay, training, measurement) |
+| Tasks | `top5`: choose among the physics selector's top 5. `search`: the complete coarse-to-fine search, run live with fast measurements |
+| Added regret | The fast choice's regret minus that of a full-evaluator choice made on its own new streams (the "full repeat"), same task |
+| Gate | For every profile and both tasks, mean added regret at most 0.05 dB over the 80 validation scenarios, with no invalid choice |
+| Draws | 4 per scenario; 95% intervals over scenarios |
+| Reported, not gated | Physics top 1 against 1, 2, 3 or 5 fast checks, and a combined choice; NLMS for P4; consistency on the 81 coarse points; symbols per method |
+
+One command. It reads the Stage 1b run and the Stage 2 labels, re-runs the
+Stage 2 physics selector (it is deterministic; `--check-selector` confirms its
+choices against the Stage 2 run) and measures.
+
+**Step 1: check the code.**
+
+```powershell
+python -m pytest tests/test_ctle_fast_v2.py tests/test_ctle_v2_fast_diagnostic.py -q
+python -m serdes_sim.ctle_v2_fast_diagnostic --help
+```
+
+```bash
+python3 -m pytest tests/test_ctle_fast_v2.py tests/test_ctle_v2_fast_diagnostic.py -q
+python3 -m serdes_sim.ctle_v2_fast_diagnostic --help
+```
+
+**Step 2: quick run (about 3 minutes).** The first scenario of each family,
+profiles P1 and P4, 1 draw, 2 calibration scenarios: 10 tasks. It writes
+`data/ml_equalizer/v2-stage3-fast-quick`. Each worker first builds the
+catalog's noise model (about 2 minutes, once).
+
+```powershell
+python -m serdes_sim.ctle_v2_fast_diagnostic --quick --workers 2 `
+  --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels `
+  --check-selector data\ml_equalizer\v2-stage2-selector
+```
+
+```bash
+python3 -m serdes_sim.ctle_v2_fast_diagnostic --quick --workers 2 \
+  --labels data/ml_equalizer/v2-stage1b-diagnostic data/ml_equalizer/v2-stage2-labels \
+  --check-selector data/ml_equalizer/v2-stage2-selector
+```
+
+**Step 3: main run (about 2.5 hours, 2 to 3).** 416 tasks: 320 validation
+tasks (4 profiles × 80 scenarios, 4 draws each) and 96 short calibration
+tasks (4 profiles × 24 scenarios). Follow [Long runs](#long-runs): keep the
+PC awake and run it in its own window. `--output` is required.
+
+```powershell
+python -u -m serdes_sim.ctle_v2_fast_diagnostic --workers 6 --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels --check-selector data\ml_equalizer\v2-stage2-selector --output data\ml_equalizer\v2-stage3-fast | Tee-Object -FilePath "$HOME\stage3-fast.log"
+```
+
+```bash
+nohup python3 -u -m serdes_sim.ctle_v2_fast_diagnostic --workers 6 \
+  --labels data/ml_equalizer/v2-stage1b-diagnostic data/ml_equalizer/v2-stage2-labels \
+  --check-selector data/ml_equalizer/v2-stage2-selector \
+  --output data/ml_equalizer/v2-stage3-fast > ~/stage3-fast.log 2>&1 &
+tail -f ~/stage3-fast.log
+```
+
+After a stop, the same command with `--resume`, appending to the log:
+
+```powershell
+python -u -m serdes_sim.ctle_v2_fast_diagnostic --workers 6 --resume --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels --check-selector data\ml_equalizer\v2-stage2-selector --output data\ml_equalizer\v2-stage3-fast | Tee-Object -FilePath "$HOME\stage3-fast.log" -Append
+```
+
+The finished tasks are kept in `data/ml_equalizer/v2-stage3-fast.checkpoint/`,
+which is deleted at the end.
+
+**Reading the log.** One line per task, for example
+`[37/416] P4 cont-05: added regret top5 0.012, search 0.000 dB (21.4 min)`:
+that scenario's mean added regret over its 4 draws, for both gated tasks.
+The first lines come after about 5 minutes (the noise model, then the first
+tasks). After that, a line comes every 30 seconds on average; hard P4
+scenarios take up to about 6 minutes each, so a gap of a few minutes is
+normal. No line for 20 minutes is a stall (see [Long runs](#long-runs)).
+The 96 calibration tasks come last and are fast.
+
+Options:
+
+| Option | Effect |
+|---|---|
+| `--profiles P1,P4` | Only these profiles (every label run must have them) |
+| `--check-selector <folder>` | Check that the physics top 1 equals the Stage 2 selector run's choice (read at the start; the result is in the report's notes) |
+| `--workers N` | Worker processes (default: CPU count minus one) |
+| `--resume` | Continue a stopped run of the same command from `<output>.checkpoint/` |
+
+Outputs:
+
+| File | Content |
+|---|---|
+| `report.md` | The gate, then both choices per task, consistency, the fast-check study, calibration, symbols and notes. Read this first |
+| `summary.json` | Every number in the report, plus the worker time per task |
+| `choices.csv` | One row per profile, scenario, draw and task: fast, full-repeat and label choices, regrets, flips, the winner's optimism, tries and symbols |
+| `checks.csv` | One row per profile, scenario, draw, number of checks and rule |
+| `calibration.csv` | The 24 calibration scenarios: prediction, label and fast score of each top-5 candidate |
+| `measurements.csv` | Every fast, full-repeat and NLMS measurement, next to its label |
+| `manifest.json` | Versions, label runs, fast and label settings, symbol counts, calibration scenarios |
+
+Quick-run numbers are not for analysis: one draw of three scenarios.

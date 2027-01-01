@@ -32,6 +32,15 @@
 - The oracle's mean regret is below 0.003 dB; the remaining error comes from the noise split. Without setting C the regret grows 1.4–2×.
 - The labels run (224 tasks, 225 minutes) and the selector run (128 scenarios, 40 minutes) finished without a stop, with the recipe now in the commands document.
 
+**ML equalizer V2, Stage 3: fast evaluator `v2-fast-evaluator-v1`** (no benchmark change: the labels stay the full evaluator with LS)
+- `ML_EQUALIZER_V2_PLAN.md` §9.1: the Stage 3 pre-registration, committed before any Stage 3 run: the gate (added regret of the fast choice over a full-evaluator choice with its own streams, mean at most 0.05 dB per profile on the 80 validation scenarios, for choosing among the physics top 5 and for the live coarse-to-fine search), the fast-check study (K = 1, 2, 3, 5 and a variance-weighted combined choice), the trainer (LS on 2,000 symbols for every profile; NLMS for P4 as a sensitivity only), the symbol accounting, the README wording, and the roadmap change (the Stage 5 ML gate on baud-rate physics runs before Stage 4).
+- `ctle_fast_v2`: the fast evaluator. It is the Stage 1b evaluator with a 256-symbol settle, 2,000 LS training symbols and 8,000 measured symbols, and a new seed for every measurement (drifting aggressors start at a random phase). It charges 10,261–10,263 symbols per try (settle, FFE delay, training, measurement) and runs the coarse-to-fine search with one independent fast measurement per candidate.
+- `ctle_v2_fast_diagnostic`: the Stage 3 diagnostic and gate. Per profile, scenario and draw (4 draws), it measures the physics top 5 fast and on a full repeat, runs the search live with fast measurements and on the full repeat, and adds NLMS for P4. It reports the added regret with 95% intervals over scenarios, flips, the winner's optimism, consistency on the 81 coarse points, the fast-check study with weights set on 24 calibration scenarios outside the 80, and the symbols of every method. `--check-selector` compares the physics top 1 with the Stage 2 run; `--resume` continues a stopped run.
+
+**Documentation (Stage 3)**
+- `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 3 fast evaluator, its symbol accounting and the diagnostic; Stage 3 commands in `ML_EQUALIZER_COMMANDS.md` (the long-run recipe, with `--resume`).
+- README, `ML_EQUALIZER_PROPOSAL.md`, `ML_EQUALIZER_ALGORITHM_AND_MODEL.md` and `CLAUDE.md`: "600 times fewer symbols" is now stated against the long, 100,000-symbol search (Stage 3 measures the fast one); the roadmap runs the Stage 5 ML gate right after Stage 3, before Stage 4; Stage 3 status.
+
 **Documentation (Stage 2)**
 - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 2 selector, its design choices, the validation labels, the diagnostic and its cost; Stage 2 commands in `ML_EQUALIZER_COMMANDS.md`.
 - `ML_EQUALIZER_COMMANDS.md`: a "Long runs" section with the recipe that worked (keep the PC awake, a foreground run in its own window with `python -u`, `--workers 6` and `Tee-Object`, `--resume` after a stop, how to tell a stall) and what went wrong before it; measured run times; the stage table with the Stage 2 results.

@@ -31,6 +31,8 @@ and the design docs.
   | `ctle_v2_validation_labels.py` | Stage 2 labels: `continuous` (Latin hypercube) and `stress-drift` families, Stage 1b layout |
   | `ctle_v2_selector.py` | Stage 2 diagnostic and gate: the selector against the labels |
   | `ctle_v2_checkpoint.py` | Checkpoints of long runs: one file per finished task, `--resume` |
+  | `ctle_fast_v2.py` | Stage 3 fast evaluator: 256 settle + 2,000 LS training + 8,000 measured symbols, a new seed per measurement, symbol accounting, fast search |
+  | `ctle_v2_fast_diagnostic.py` | Stage 3 diagnostic and gate (plan §9.1): fast against full-repeat choices, fast-check study, calibration, `--resume` |
 
 - Read these first, all in `docs/design_doc/`:
   - `ML_EQUALIZER_V2_PLAN.md`
@@ -139,9 +141,8 @@ and the design docs.
 - Claude edits on Windows (PowerShell). The user runs long jobs in WSL with its
   own `.venv` (`python3 -m ...`); see "Environment setup" in
   `ML_EQUALIZER_COMMANDS.md`.
-- Full suite: `python -m pytest -q`. It takes 7–8 minutes; on 2026-12-31
-  (with the Stage 2 modules, checkpoints and figure) the result was 541 passed,
-  1 skipped.
+- Full suite: `python -m pytest -q`. It takes 8–10 minutes; on 2026-12-31
+  (with the Stage 3 modules) the result was 582 passed, 1 skipped.
 - Windows quirks:
   - run scripts that print non-ASCII text with `python -X utf8`;
   - `pandas` is not installed;
@@ -237,9 +238,14 @@ figure (PR #8, squash 97eaf37), then Stage 2 with its runs and checkpoints
 
 **Stage 3 in progress** on branch `v2-stage3-fast-evaluator`. The user's
 pre-registration (gate, fast-check study, trainer, symbol accounting, README
-wording, roadmap change) is frozen in plan §9.1, committed before any run.
-After Stage 3 comes the Stage 5 ML headroom gate on baud-rate physics, before
-Stage 4 (plan §9.1, item 6).
+wording, roadmap change) is frozen in plan §9.1, committed before any run
+(22868cc). The code (`ctle_fast_v2`, `ctle_v2_fast_diagnostic`, with
+checkpoints) and its tests are done, and `--quick` works (10 tasks in
+2.5 minutes, 2 workers; the selector check matched Stage 2 in 6 of 6). The
+user's main run (416 tasks, estimated 2.5 hours with 6 workers) goes to
+`data/ml_equalizer/v2-stage3-fast`; the commands are in section 8 of the
+commands doc. After Stage 3 comes the Stage 5 ML headroom gate on baud-rate
+physics, before Stage 4 (plan §9.1, item 6).
 
 **Results so far** (mean oracle headroom over `ctle-S0-L2-M2-H2`):
 

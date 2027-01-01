@@ -3,7 +3,8 @@
 **Status, 2026-12-31.** V1 is finished and frozen. In V2, the benchmark
 (Stages 1a and 1b) and the physics selector (Stage 2) are done: the Stage 2
 gate passed for all four receiver profiles. The fast evaluator (Stage 3) is
-next. Everything here is a software simulation, not measured hardware.
+built; its run is next. Everything here is a software simulation, not
+measured hardware.
 
 ## 1. The problem
 
@@ -230,13 +231,17 @@ flowchart LR
 flowchart LR
     B["Realistic benchmark<br/>Stages 1a, 1b"] --> P["Physics selector<br/>Stage 2"]
     P --> F["Fast evaluator<br/>Stage 3"]
-    F --> D["Dataset v2<br/>Stage 4"]
-    D --> G{"ML gate, Stage 5:<br/>physics regret at least 0.1 dB?"}
-    G -- yes --> ML["Small MLP that<br/>corrects physics"]
+    F --> G{"ML gate, Stage 5:<br/>baud-rate physics regret<br/>at least 0.1 dB?"}
+    G -- yes --> D["Dataset v2, Stage 4,<br/>for those profiles"]
+    D --> ML["Small MLP that<br/>corrects physics"]
     G -- no --> NO["No ML:<br/>physics is the result"]
     ML --> FB["Fallback rule<br/>Stage 6"]
+    NO --> FB
     FB --> FR["Freeze and test<br/>on a fresh holdout, Stage 7"]
 ```
+
+The ML gate runs right after Stage 3, on the labels that already exist, and
+before any new dataset is made (plan §9.1, item 6).
 
 | Item | V1 | V2 |
 |---|---|---|
@@ -341,7 +346,9 @@ flowchart TD
 
 - The diagnostics train by least squares: the question is how much the CTLE
   choice matters with a well-trained equalizer. NLMS was within 0.03 dB for
-  P1 and P3, but 0.9 dB lower for P4 (an open Stage 3 item).
+  P1 and P3, but 0.9 dB lower for P4. Stage 3 settles this: the labels stay
+  LS, the fast evaluator uses LS for every profile, and NLMS for P4 is a
+  sensitivity result only (plan §9.1, item 3).
 - One evaluation takes 25–90 ms.
 - The evaluator draws no random numbers. All candidates of a scenario share
   its random streams, so differences between candidates are exact, and
@@ -453,16 +460,27 @@ invalid choice. **Passed** for all four profiles (section 8.4).
 
 ### 6.3 Fast evaluator (Stage 3)
 
+Settings frozen in plan §9.1 before any Stage 3 run (module `ctle_fast_v2`):
+
 | Step | Full evaluator (labels) | Fast evaluator (online) |
 |---|---|---|
-| Settle | Fixed skip | Modeled: the shelf settles slowly |
-| Train | 50,000 symbols | About 2,000 |
-| Measure | 50,000 symbols | About 8,000 |
+| Settle | 256-symbol warm-up | 256 symbols, charged (the slowest pole, about 17 UI, decays by about e⁻¹⁵) |
+| Train | 50,000 symbols, LS | 2,000 symbols, LS; FFE and DFE solved jointly for P4 |
+| Measure | 50,000 symbols | 8,000 symbols |
 | Random streams | Shared by all candidates | New for every measurement, as in hardware |
+| Symbols per try | 100,000 | 10,261–10,263 (settle, FFE delay, training, measurement) |
 
 - At 8,000 symbols, one measurement has about 0.085 dB of noise, the same size
   as the gaps between near ties. Shared streams would hide that.
-- **Exit gate:** at most 0.05 dB added mean regret.
+- The clock lock still uses the candidate's true pulse: an idealization (no
+  lock noise, no clock-recovery time).
+- **Exit gate:** the fast choice adds at most 0.05 dB mean regret over a
+  full-evaluator choice with its own independent streams, per profile, for
+  two tasks: choosing among the physics top 5, and the complete
+  coarse-to-fine search run live with fast measurements.
+- **Also measured:** whether 1, 2, 3 or 5 fast checks beat physics top 1,
+  and the symbols each method needs. A winner's own fast score is never
+  reported as its SNR: picking the maximum biases it upward.
 
 ### 6.4 ML: a small correction on top of physics (Stage 5)
 

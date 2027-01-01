@@ -234,7 +234,7 @@ V2 moves in small stages. Each stage has a gate, fixed before it runs.
 | Range probe | Do the settings need more boost? | A little (0.10 to 0.35 dB on average), so each stage got two more codes: 1,715 settings |
 | V2 Stage 1b | Does it still matter with more real-world effects? | Yes: 0.9 to 2.7 dB (the figure above) |
 | V2 Stage 2 | Can physics alone pick the setting from a short recording? | Yes: it loses 0.02 to 0.06 dB on average (gate: 0.1 dB), from 17,600 known symbols |
-| V2 Stage 3 | Can a short, fast measurement check the top picks as well as a long one? | Next |
+| V2 Stage 3 | Can a short, fast measurement check the top picks as well as a long one? | In progress: built, with its test fixed before the run |
 
 ## The plan for V2
 
