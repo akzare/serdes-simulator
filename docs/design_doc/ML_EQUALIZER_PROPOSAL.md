@@ -1,8 +1,9 @@
 # Proposal: ML-assisted CTLE selection for a PAM4 SerDes
 
-**Revision 2, 2026-12-30.** Rewritten for V2. V1 is finished. In V2 the
-benchmark is done, and the physics selector is next. This is a simulator
-study: no result here is a hardware claim.
+**Revision 3, 2026-12-31.** V1 is finished. In V2 the benchmark and the
+physics selector (Stage 2) are done, and the Stage 2 gate passed. The fast
+evaluator (Stage 3) is next. This is a simulator study: no result here is a
+hardware claim.
 
 | For | Read |
 |---|---|
@@ -39,6 +40,11 @@ flowchart LR
 - **V2 approach.** Physics first: an analytic score like COM (the IEEE 802.3
   Channel Operating Margin), computed from an estimated pulse response. ML is used only where physics is blind, as a small
   correction on top of it.
+- **V2 Stage 2 result.** The physics selector picks the CTLE from 17,600
+  known symbols. On 80 validation scenarios per profile its mean regret is
+  0.024–0.060 dB (gate: 0.1 dB), with about 600× fewer symbols than
+  coarse-to-fine, which it beats for P4 (0.060 against 0.124 dB). Details:
+  [algorithm note, section 8.4](ML_EQUALIZER_ALGORITHM_AND_MODEL.md#84-stage-2-physics-picks-the-ctle).
 - **Shared pattern.** The loop above is the control pattern of the
   [Radar project](https://github.com/akzare/radar-system-notebooks)
   (`docs/ML_RADAR_DETECTION_PROPOSAL.md`): warm start, metric feedback,
@@ -50,7 +56,7 @@ flowchart LR
 | | Hypothesis | Test |
 |---|---|---|
 | V1 (closed) | A model can rank CTLE candidates from a short observation and reach a target with fewer evaluations than conventional search | Not shown: 93% fallback; 32.3 against 34.3 evaluations |
-| V2, main | A physics selector, given three short bursts, picks a CTLE that meets the quality bar with at least 5× fewer symbols than fast coarse-to-fine | Pass bar items 1–3 (section 12), on a fresh holdout |
+| V2, main | A physics selector, given a short reference acquisition, picks a CTLE that meets the quality bar with at least 5× fewer symbols than fast coarse-to-fine | Pass bar items 1–3 (section 12), on a fresh holdout. On validation (Stage 2): 0.024–0.060 dB mean regret from 17,600 symbols; measuring its top 5 meets the quality bar |
 | V2, ML (H_ML) | For a receiver with one sample per symbol, a small learned correction closes at least 80% of the regret gap between baud-rate physics and half-UI physics, on held-out channel families, at the same budget | Pass bar item 4: paired per scenario, p < 0.05 |
 
 If H_ML fails, the result is "physics with a phase-diverse reference is
@@ -125,7 +131,7 @@ The exact model is in
 | Pre-FEC BER | Final check only; never used to choose | PRBS BERT-style: decided bits against the known PRBS, on independent data, with error counts and an interval |
 | Headroom (dB) | How much the choice matters | Oracle score minus the reference CTLE's score |
 | Regret (dB) | Quality of a method | Oracle score minus the chosen candidate's score |
-| Acquisition cost (symbols) | Cost of a method | Reference bursts + per measured candidate (settle + train + measure) + fallback + verification |
+| Acquisition cost (symbols) | Cost of a method | Reference acquisition + per measured candidate (settle + train + measure) + fallback + verification |
 | Floor | Pass or fail of a link | 11 dB minimum eye SNR, about 1.5e-4 pre-FEC BER |
 
 - **CMIS-style, not CMIS.** The SNR and LTP follow OIF-CMIS 5.3 §7.1.4 in
@@ -175,15 +181,15 @@ What V1 taught, and what V2 changes:
 | Crosstalk was added after the CTLE, the same for every candidate | NEXT and FEXT pass through the victim's CTLE |
 | Each candidate was sampled at its own peak | Mueller–Müller and bang-bang clock recovery |
 | No front-end filter: 55–69% of the noise after the CTLE aliased from above Nyquist | An AFE low-pass filter |
-| One observation at one sample per UI cannot predict other candidates (aliasing) | A second burst half a UI later, and physics |
+| One observation at one sample per UI cannot predict other candidates (aliasing) | A reference setting sampled half a UI later (A/2), and physics |
 | The model's inputs were outside the training range most of the time | Physics first; ML only as a correction |
 
 ## 8. V2 approach
 
 ```mermaid
 flowchart TD
-    B["Three bursts of about 4,000 known symbols:<br/>CTLE A, CTLE A half a UI later, CTLE B"] --> PH["Physics selector:<br/>pulse, noise split, timing,<br/>Wiener or MMSE-DFE SNR per candidate"]
-    PH --> ML["ML correction, optional<br/>(receivers without burst 2)"]
+    B["Reference acquisition, 17,600 known symbols:<br/>CTLE A, A half a UI later, B and C, interleaved"] --> PH["Physics selector:<br/>pulse, noise split, timing,<br/>Wiener or MMSE-DFE SNR per candidate"]
+    PH --> ML["ML correction, optional<br/>(receivers without A/2)"]
     ML --> RK["Rank all candidates"]
     RK --> FE["Fast-measure the top K = 1–3<br/>about 10,000 symbols each"]
     FE --> CK{"Agrees with the<br/>prediction within τ?"}
@@ -195,19 +201,21 @@ flowchart TD
 
 | Part | What it does | Stage |
 |---|---|---|
-| Reference bursts | Bursts 1 and 2 give a pulse sampled every half UI, which removes aliasing. Bursts 1 and 3 split the noise into input noise and noise after the CTLE | 2 |
-| Physics selector | Estimates the pulse with its long tail, moves it to every candidate's CTLE, predicts where each candidate locks, and computes a COM-like SNR. Under 5 million multiply-adds for 625 candidates | 2 |
+| Reference acquisition | A and A/2 give a pulse sampled every half UI, which removes aliasing. A, B and C split the noise into five sources (input, crosstalk, HF stage, post-CTLE, TX). The settings are interleaved, so drifting aggressors look the same to all four | 2 (done) |
+| Physics selector | Estimates the pulse with its long tail and the level mismatch, moves the pulse to every candidate's CTLE, predicts where each candidate locks, and computes a COM-like SNR. About 540 million multiply-adds for 1,715 candidates | 2 (done) |
 | Fast evaluator | About 2,000 training and 8,000 measurement symbols per candidate, with new random streams for every measurement, as in hardware | 3 |
-| ML correction | A 2 × 32 MLP that learns the label minus the baud-rate physics score, for receivers without burst 2 ("Track B") | 5 |
+| ML correction | A 2 × 32 MLP that learns the label minus the baud-rate physics score, for receivers without A/2 ("Track B") | 5 |
 | Fallback | Escalates to fast coarse-to-fine when a measurement and its prediction differ by more than τ (the validation 99th percentile) | 6 |
 
-**Two physics selectors.** *Baud-rate physics* uses bursts 1 and 3 only, as a
-receiver with one sample per UI must. *Half-UI physics* also uses burst 2.
+**Two physics selectors.** *Baud-rate physics* uses settings A, B and C only,
+as a receiver with one sample per UI must. *Half-UI physics* also uses A/2;
+it is the one built and tested in Stage 2.
 
-**Why physics first.** In a plan prototype, two bursts half a UI apart gave a
+**Why physics first.** In a plan prototype, two records half a UI apart gave a
 predicted ranking that matched the true one almost exactly: rank correlation
-0.999–1.000, and at least 0.97 with the CTLE ±12% off nominal. One burst at
-one sample per UI gave −0.22 to 0.63.
+0.999–1.000, and at least 0.97 with the CTLE ±12% off nominal. One record at
+one sample per UI gave −0.22 to 0.63. Stage 2 confirmed it against real
+labels: rank correlation 0.98–1.00 and mean regret 0.024–0.060 dB.
 
 **Attribution:** which part gives the gain.
 
@@ -227,10 +235,11 @@ the ML gain.
 | One fixed CTLE, chosen on other scenarios | 1 | What one good default gives |
 | One CTLE per loss level (the loss treated as known) | 1 | What a lookup table gives |
 | Coarse-to-fine, full and fast evaluator | About 110 on 1,715 candidates | The conventional method |
-| Baud-rate physics; half-UI physics | Bursts + 1–3 | The physics selectors |
+| Baud-rate physics; half-UI physics | Reference acquisition + 1–3 | The physics selectors |
 | Exhaustive oracle | All (offline only) | Defines regret |
 
-Stage 1b values, mean regret in the `extended` family:
+Mean regret in the `extended` family (the baselines from Stage 1b, the
+physics selector from Stage 2, the same 24 scenarios):
 
 | Baseline | P1 | P2 | P3 | P4 |
 |---|---|---|---|---|
@@ -238,6 +247,7 @@ Stage 1b values, mean regret in the `extended` family:
 | One fixed CTLE | 1.16 | 0.68 | 0.47 | 0.63 |
 | One CTLE per loss level | 0.14 | 0.07 | 0.08 | 0.41 |
 | Coarse-to-fine | 0.04 | 0.02 | 0.00 | 0.13 |
+| Half-UI physics (Stage 2) | 0.03 | 0.04 | 0.04 | 0.06 |
 
 ## 10. Data
 
@@ -261,7 +271,7 @@ flowchart LR
 - **Held-out axes:** unseen channel shapes, notch frequencies and echo
   delays, the slow PVT corner, an extrapolated loss band and an unseen TX
   preset.
-- **Patterns:** QPRBS13 for the bursts; long random data or QPRBS31 for
+- **Patterns:** PRBS13 for the reference acquisition; long random data or QPRBS31 for
   labels and verification.
 - **Lessons from Stage 1b:**
   - Use drifting aggressor clocks in the labels. With a fixed aggressor
@@ -287,8 +297,8 @@ flowchart LR
     S6 --> S7["7 Freeze and holdout"]
     classDef done fill:#d4edda,stroke:#2e7d32
     classDef next fill:#fff3cd,stroke:#b7950b
-    class V1,S1a,S1b done
-    class S2 next
+    class V1,S1a,S1b,S2 done
+    class S3 next
 ```
 
 | Stage | Content | Exit gate | Status |
@@ -296,8 +306,8 @@ flowchart LR
 | 0 | Baselines on the saved V1 data | Reproduces the plan's V1 numbers | Not built |
 | 1a | Shelf, AFE, P1–P4, crosstalk through the CTLE, clock recovery | Mean headroom ≥ 0.5 dB for one profile, 625 candidates | Passed: 1.08–2.98 dB |
 | 1b | Reflections, TX terms, σ_HF, jitter, aggressor clock drift, PVT; 1,715 candidates | The same gate on the `extended` family, 1,715 candidates | Passed: 0.94–2.74 dB |
-| 2 | Physics selector | Mean top-1 regret ≤ 0.1 dB on validation | Next |
-| 3 | Fast evaluator | At most 0.05 dB added mean regret | — |
+| 2 | Physics selector | Mean top-1 regret ≤ 0.1 dB on validation | Passed: 0.024–0.060 dB |
+| 3 | Fast evaluator | At most 0.05 dB added mean regret | Next |
 | 4 | Dataset v2 (section 10) | Manifest, leakage and factor-correlation checks | — |
 | 5 | ML gate, then the correction MLP | Gate: baud-rate physics mean regret ≥ 0.1 dB, else no ML. Exit: H_ML on validation | — |
 | 6 | Fallback rule | Fallback and failure rates on validation | — |

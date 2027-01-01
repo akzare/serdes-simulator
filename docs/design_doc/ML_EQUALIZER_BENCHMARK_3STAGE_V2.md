@@ -13,7 +13,8 @@ is scored on them:
 
 Stage 2 adds no benchmark profile. Its selector picks a CTLE from a short
 reference acquisition and is scored on Stage 1b labels
-([Stage 2](#stage-2-physics-selector-v2-physics-selector-v1)).
+([Stage 2](#stage-2-physics-selector-v2-physics-selector-v1)). Its gate
+passed on 2026-12-31 ([result](#result-2026-12-31)).
 
 Stage 1a changes the receiver model of
 [benchmark V1](ML_EQUALIZER_BENCHMARK_3STAGE_V1.md) where the
@@ -38,6 +39,7 @@ lives in new modules:
 | `serdes_sim.ctle_physics_v2` | Stage 2 physics selector: reference acquisition, pulse and noise fits, figure of merit, oracle |
 | `serdes_sim.ctle_v2_validation_labels` | Stage 2 validation labels: two more scenario families, measured with the Stage 1b benchmark |
 | `serdes_sim.ctle_v2_selector` | Stage 2 diagnostic and gate: the selector against the labels |
+| `serdes_sim.ctle_v2_checkpoint` | Checkpoints of the long Stage 2 runs: one file per finished task, `--resume` |
 
 Like V1, every block is a behavioral, linear model. None of it is a
 transistor-level design, a device codebook or a CMIS compliance test.
@@ -617,7 +619,8 @@ changes. The sections and commands are in
 `python examples/ml_results_figure.py` draws the README figure from the same
 analysis: the gate's headroom per profile and catalog, and the mean regret of
 the reference CTLE, the leave-one-out constant and loss table, and
-coarse-to-fine, all in the `extended` family.
+coarse-to-fine, all in the `extended` family. With `--selector`, it adds the
+Stage 2 physics selector's row on the same scenarios.
 
 ## Stage 2: physics selector (`v2-physics-selector-v1`)
 
@@ -731,8 +734,8 @@ The continuous factors:
 
 The output files have the Stage 1b layout. Run time: 56 scenarios × 4
 profiles × 1,715 candidates is 384,160 evaluations, 224 tasks of one profile
-and scenario. On a 4-core, 8-thread laptop with 7 workers that is about
-4 hours (about 7 minutes per task and worker).
+and scenario. On a 4-core, 8-thread laptop with 6 workers the run took
+225 minutes (about 6 minutes per task and worker).
 
 ### Selector diagnostic (`v2-stage2-selector-diagnostic-v1`)
 
@@ -787,8 +790,8 @@ the CTLE design. Building it takes about a minute per worker process, once;
 it is not part of the selector's cost.
 
 Run time: the oracle takes 26–56 s per scenario and lock rule, the selector
-a few seconds per scenario. For the 128 scenarios of both label runs that is
-about 2–4 CPU-hours with the oracle, and well under an hour without.
+a few seconds per scenario. The 128 scenarios of both label runs, with the
+oracle, took 40 minutes on a 4-core, 8-thread laptop with 6 workers.
 
 ### Checkpoints and resume
 
@@ -809,6 +812,29 @@ stop never leaves a half file.
 A resumed run gives the same files, byte for byte, as an uninterrupted run
 (tested). The labels are deterministic, so the order in which tasks finish
 does not matter.
+
+### Result (2026-12-31)
+
+The gate passed for every profile. Mean regret of the four-setting design
+on the 80 validation scenarios (`extended`, `continuous`, `stress-drift`):
+
+| Profile | Mean regret (dB) | 95th percentile (dB) | Invalid choices | Coarse-to-fine (dB) |
+|---|---|---|---|---|
+| P1 | 0.024 | 0.094 | 0 | 0.050 |
+| P2 | 0.037 | 0.151 | 0 | 0.012 |
+| P3 | 0.035 | 0.125 | 0 | 0.004 |
+| P4 | 0.060 | 0.276 | 0 | 0.124 |
+
+- The split is well conditioned: median condition number 36–38, at most 55.
+  Without setting C it is about 81 (at most 158), and the regret grows
+  1.4–2×.
+- The oracle's mean regret is below 0.003 dB: the figure of merit is nearly
+  exact, and the error is in the estimates, chiefly the noise split.
+- The `stress` family (fixed-phase aggressors, not in the gate): 0.30–0.41 dB
+  for P1–P3, 0.08 dB for P4.
+
+The full analysis is in the
+[algorithm note, section 8.4](ML_EQUALIZER_ALGORITHM_AND_MODEL.md#84-stage-2-physics-picks-the-ctle).
 
 ## Out of scope
 

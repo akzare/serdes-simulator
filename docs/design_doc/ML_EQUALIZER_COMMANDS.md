@@ -53,6 +53,7 @@ flowchart LR
     S1B --> F2["README figure<br/>docs/figures"]
     S1B -->|labels| SEL["Stage 2 selector<br/>v2-stage2-selector"]
     L2["Stage 2 labels<br/>v2-stage2-labels"] -->|labels| SEL
+    SEL -->|physics row| F2
 ```
 
 All folders are under `data/ml_equalizer/`.
@@ -62,10 +63,11 @@ All folders are under `data/ml_equalizer/`.
 | 1a | `ctle_v2_diagnostic` | Does the CTLE choice matter? | 10–15 min | Gate passed, all profiles (2026-12-29) |
 | Probe | `ctle_v2_range_probe` | Do the stages need more peaking? | 15–20 min | Widen to codes −2..4 (2026-12-29) |
 | 1b | `ctle_v2b_diagnostic` | Does it still matter with the new impairments? | 2–3 h | Gate passed, all profiles (2026-12-30) |
-| 2 | `ctle_v2_validation_labels` | Labels for two more scenario families | about 4 h | Not run yet |
-| 2 | `ctle_v2_selector` | Can physics pick the CTLE from a 17,600-symbol acquisition? | About 1 h | Not run yet |
+| 2 | `ctle_v2_validation_labels` | Labels for two more scenario families | 3.7 h | Done; no invalid measurement (2026-12-31) |
+| 2 | `ctle_v2_selector` | Can physics pick the CTLE from a 17,600-symbol acquisition? | 40 min | Gate passed, all profiles: mean regret 0.024–0.060 dB (2026-12-31) |
 
-Times are for an 8-core machine.
+Times: Stages 1a and 1b on an 8-core machine; Stage 2 on a 4-core, 8-thread
+laptop with 6 workers.
 
 ## 1. Set up the environment
 
@@ -94,20 +96,34 @@ python -m pip install -e ".[dev,ml]"
 
 ### Long runs
 
-Runs of an hour or more (Stage 1b, the Stage 2 labels and selector) lost a
-night's work on 2026-12-30 and 2026-12-31. Follow these rules:
+Runs of an hour or more: the Stage 1b diagnostic and the Stage 2 labels and
+selector.
 
-| Rule | Why |
-|---|---|
-| Run long jobs in **WSL** with `nohup` | On Windows, the run stalled twice: once after the PC woke from sleep (all workers busy, no task finished for hours) and once near the end (idle workers while tasks were left). WSL process pools are more robust, and `nohup` ignores a Ctrl+C in the terminal |
-| **Keep the PC awake** (plugged in, lid open, the script below running) | Sleep and standby freeze the run; WSL sleeps with Windows too |
-| Use `python3 -u` | Writes every progress line to the log at once, so a stall is easy to see |
-| Do not start it with PowerShell `Start-Process -NoNewWindow` | It shares the console: a Ctrl+C there (for example, to stop `Get-Content -Wait`) also stops the run |
-| Use `--resume` after a stop (Stage 2 tools) | Each finished task is kept in `<output>.checkpoint/`; the same command with `--resume` measures only the missing tasks. Use the same command and environment: other settings or versions are refused |
+**The recipe that works.** On 2026-12-31 the Stage 2 labels (224 tasks,
+225 minutes) and the selector (128 scenarios, 40 minutes) both finished
+without a stop or any data loss, on a 4-core, 8-thread laptop, like this:
 
-Keep Windows awake while the run lasts. Run this in its own PowerShell
-window and leave the window open; closing it ends the request. It changes no
-settings.
+| Step | What to do | Why |
+|---|---|---|
+| 1 | Plug in the laptop and keep the lid open | Sleep and standby freeze a run, in Windows and in WSL |
+| 2 | Start the keep-awake script (below) in its own PowerShell window | Windows does not sleep while that window is open. It changes no settings |
+| 3 | In a second window, activate the venv and start the run in the foreground: `python -u ... --workers 6 \| Tee-Object` | `-u` writes every progress line at once. 6 workers were as fast as 7 on this laptop. `Tee-Object` keeps a copy of the log |
+| 4 | Leave that window alone; watch the log from a third window | A Ctrl+C in the run's window stops the run |
+| 5 | If the run stops or stalls, start the same command again with `--resume` | The Stage 2 tools keep every finished task in `<output>.checkpoint/` |
+
+```mermaid
+flowchart TD
+    A["Keep-awake script running<br/>(window 1)"] --> B["Start the run, foreground<br/>python -u ... | Tee-Object (window 2)"]
+    B --> C{"A new log line<br/>in 20 minutes?"}
+    C -- yes --> D{"Finished?"}
+    D -- no --> C
+    D -- yes --> E["Outputs written,<br/>checkpoint deleted"]
+    C -- no --> F["Stop it: Ctrl+C<br/>in window 2"]
+    F --> G["Same command with --resume<br/>and Tee-Object -Append"]
+    G --> C
+```
+
+The keep-awake script (window 1). Closing the window ends it:
 
 ```powershell
 $sig = '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
@@ -117,19 +133,56 @@ $k::SetThreadExecutionState([uint32]"0x80000003") | Out-Null
 while ($true) { Start-Sleep 60; $k::SetThreadExecutionState([uint32]"0x80000003") | Out-Null }
 ```
 
-**Is it still progressing?** One task of the Stage 2 labels takes about
-7 minutes per worker on a 4-core laptop, so a new log line should appear
-about every minute with 6–7 workers. If none appears for 20 minutes, check the
-workers:
+The run (window 2), with the Stage 2 labels as the example:
 
-```bash
-top -u "$USER"            # WSL: are the python3 workers using CPU?
-tail -n 3 ~/stage2-labels.log
+```powershell
+python -u -m serdes_sim.ctle_v2_validation_labels --workers 6 --output data\ml_equalizer\v2-stage2-labels | Tee-Object -FilePath "$HOME\stage2-labels.log"
 ```
 
-If the workers are idle or no line comes, stop the run (`kill <PID of the
-main python3 process>`, or Ctrl+C in a foreground run) and repeat the same
-command with `--resume`.
+Watching it (window 3; Ctrl+C here stops only the watching):
+
+```powershell
+Get-Content "$HOME\stage2-labels.log" -Wait
+```
+
+After a stop, the same command with `--resume`, appending to the log:
+
+```powershell
+python -u -m serdes_sim.ctle_v2_validation_labels --workers 6 --resume --output data\ml_equalizer\v2-stage2-labels | Tee-Object -FilePath "$HOME\stage2-labels.log" -Append
+```
+
+In WSL the same run can go to the background with `nohup` (keep Windows
+awake all the same):
+
+```bash
+nohup python3 -u -m serdes_sim.ctle_v2_validation_labels --workers 6 \
+  --output data/ml_equalizer/v2-stage2-labels > ~/stage2-labels.log 2>&1 &
+tail -f ~/stage2-labels.log
+```
+
+**Is it still progressing?** With 6 workers, a label task takes about
+6 minutes per worker, so a new line comes every 1–2 minutes; the selector
+writes a line about every 20 seconds. If no line comes for 20 minutes, look
+at the workers twice, 10 seconds apart:
+
+```powershell
+Get-Process python | Select-Object Id, CPU
+```
+
+Workers whose CPU time grows while no line comes, or idle workers while tasks
+remain, mean a stall: stop the run and resume it.
+
+**What went wrong before (2026-12-30 and 31).** Two label runs were lost
+before this recipe:
+
+| What happened | Cause | Rule now |
+|---|---|---|
+| After the laptop woke from sleep, no task finished for hours | Sleep and standby; the workers came back far slower | Keep the PC awake (steps 1 and 2) |
+| Stuck at 214 of 224 tasks, then stopped | Idle workers while tasks were left; then a Ctrl+C reached the run through a shared console (`Start-Process -NoNewWindow`) | A foreground run in its own window (steps 3 and 4); never `Start-Process -NoNewWindow` |
+| Almost 4 hours lost each time | The outputs were written only at the end | Checkpoints and `--resume` (step 5) |
+
+Bash syntax (`nohup`, `&`, `tail`) does not work in PowerShell: it fails at
+once with a parser error.
 
 ## 2. Tests
 
@@ -601,9 +654,11 @@ Keep each output folder unchanged after its run: it is the input of the
 analysis and of later checks.
 
 **Step 5 (optional): README figure (about 10 seconds).** Draws
-`docs/figures/ml_stage1b_results.png`, the figure at the top of the README.
-It runs the Step 4 analysis again in memory and refuses a `--quick` run. It
-needs matplotlib; install it once with `python -m pip install -e ".[demo]"`.
+`docs/figures/ml_results.png`, the figure at the top of the README. It runs
+the Step 4 analysis again in memory and refuses a `--quick` run. It needs
+matplotlib; install it once with `python -m pip install -e ".[demo]"`. Once
+the Stage 2 selector has run, add its row with `--selector` (section 7,
+Step 6).
 
 ```powershell
 python examples\ml_results_figure.py data\ml_equalizer\v2-stage1b-diagnostic
@@ -661,9 +716,13 @@ python3 -m serdes_sim.ctle_v2_validation_labels --quick
 ```
 
 **Step 3: main label run (about 4 hours).** 224 tasks (4 profiles × 56
-scenarios). On a 4-core, 8-thread laptop with 7 workers, 214 tasks took
-227 minutes (about 7 minutes per task and worker).
-Read [Long runs](#long-runs) first: run it in WSL, with the PC kept awake.
+scenarios). On a 4-core, 8-thread laptop with 6 workers it took 225 minutes.
+Follow [Long runs](#long-runs): keep the PC awake and run it in its own
+window.
+
+```powershell
+python -u -m serdes_sim.ctle_v2_validation_labels --workers 6 --output data\ml_equalizer\v2-stage2-labels | Tee-Object -FilePath "$HOME\stage2-labels.log"
+```
 
 ```bash
 nohup python3 -u -m serdes_sim.ctle_v2_validation_labels --workers 6 \
@@ -671,20 +730,9 @@ nohup python3 -u -m serdes_sim.ctle_v2_validation_labels --workers 6 \
 tail -f ~/stage2-labels.log
 ```
 
-If it stops, repeat the same command with `--resume`. The finished tasks
-are kept in `data/ml_equalizer/v2-stage2-labels.checkpoint/` (deleted at the
-end):
-
-```bash
-nohup python3 -u -m serdes_sim.ctle_v2_validation_labels --workers 6 --resume \
-  --output data/ml_equalizer/v2-stage2-labels >> ~/stage2-labels.log 2>&1 &
-```
-
-In PowerShell (foreground; keep the window open and do not press Ctrl+C):
-
-```powershell
-python -u -m serdes_sim.ctle_v2_validation_labels --workers 6 --output data\ml_equalizer\v2-stage2-labels
-```
+If it stops, start the same command again with `--resume` (and
+`Tee-Object -Append`, or `>>` in WSL). The finished tasks are kept in
+`data/ml_equalizer/v2-stage2-labels.checkpoint/`, which is deleted at the end.
 
 **Step 4: quick selector run (about 5 minutes).** The first scenario of each
 family, profiles P1 and P4. Each worker first builds the catalog's noise
@@ -700,19 +748,18 @@ python3 -m serdes_sim.ctle_v2_selector --quick \
   --labels data/ml_equalizer/v2-stage1b-diagnostic data/ml_equalizer/v2-stage2-labels-quick
 ```
 
-**Step 5: main selector run (about 1 hour).** All 128 scenarios of both label
-runs, all four profiles, both designs, with the oracle (about 2–4 CPU-hours,
-most of it the oracle). `--output` is required. The [Long runs](#long-runs)
-rules apply; after a stop, repeat the command with `--resume`.
+**Step 5: main selector run (about 40 minutes).** All 128 scenarios of both
+label runs, all four profiles, both designs, with the oracle. On the laptop
+with 6 workers it took 40 minutes. `--output` is required. The
+[Long runs](#long-runs) rules apply; after a stop, start the same command
+again with `--resume`.
 
 ```powershell
-python -u -m serdes_sim.ctle_v2_selector `
-  --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels `
-  --output data\ml_equalizer\v2-stage2-selector
+python -u -m serdes_sim.ctle_v2_selector --workers 6 --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels --output data\ml_equalizer\v2-stage2-selector | Tee-Object -FilePath "$HOME\stage2-selector.log"
 ```
 
 ```bash
-nohup python3 -u -m serdes_sim.ctle_v2_selector \
+nohup python3 -u -m serdes_sim.ctle_v2_selector --workers 6 \
   --labels data/ml_equalizer/v2-stage1b-diagnostic data/ml_equalizer/v2-stage2-labels \
   --output data/ml_equalizer/v2-stage2-selector > ~/stage2-selector.log 2>&1 &
 tail -f ~/stage2-selector.log
@@ -739,3 +786,16 @@ Outputs of Step 5:
 The `base` and `stress` families have aggressors at a fixed phase, so their
 regret is reported but is not part of the gate (see the benchmark
 definition).
+
+**Step 6 (optional): README figure with the physics row (about 10 seconds).**
+Redraws `docs/figures/ml_results.png` with the physics selector as the last
+row of the right panel (its `extended`-family regret, on the same links as
+the Stage 1b rows). It refuses a `--quick` or unfinished selector run.
+
+```powershell
+python examples\ml_results_figure.py data\ml_equalizer\v2-stage1b-diagnostic --selector data\ml_equalizer\v2-stage2-selector
+```
+
+```bash
+python3 examples/ml_results_figure.py data/ml_equalizer/v2-stage1b-diagnostic --selector data/ml_equalizer/v2-stage2-selector
+```

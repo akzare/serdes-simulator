@@ -11,12 +11,20 @@ This repository is an open simulator and benchmark that tests this question
 with exact, repeatable numbers. It also contains a general PAM4 link simulator
 with seven tutorials.
 
-![Left: the eye-SNR gain of the best CTLE over the reference CTLE, per receiver and catalog size. Right: the eye SNR four ways of choosing the CTLE lose against the best one, with the V2 target of 0.05 dB](docs/figures/ml_stage1b_results.png)
+![Left: the eye-SNR gain of the best CTLE over the reference CTLE, per receiver and catalog size. Right: the eye SNR five ways of choosing the CTLE lose against the best one, including the Stage 2 physics selector, with the V2 target of 0.05 dB](docs/figures/ml_results.png)
 
-*Simulated results (Stage 1b). In short: the best CTLE setting is, on
-average, 0.9 to 2.7 dB better than a fixed one, and only a search that tries about 110
-settings comes close to the target. P1 to P4 are four receiver designs.
-[How to read this figure](#how-to-read-the-figure).*
+*Simulated results on 24 test links per receiver. Left: the best CTLE setting
+is, on average, 0.9 to 2.7 dB better than a fixed one. Right: the new physics
+selector picks a setting from one short recording and loses only 0.04 dB on
+average, as little as a search that tries about 110 settings. P1 to P4 are
+four receiver designs. [How to read this figure](#how-to-read-the-figure).*
+
+**Latest result (Stage 2).** A physics model picks the CTLE setting from a
+short recording of 17,600 known test symbols: about 600 times fewer symbols
+than a trial-and-error search needs. Over 80 test links it loses only 0.02 to
+0.06 dB of signal quality on average; the pass mark, fixed in advance, was
+0.1 dB. For the receiver with the most complex equalizer (P4) it even beats
+the search: 0.06 dB lost against 0.12 dB. [Details](#stage-2-physics-picks-the-ctle).
 
 **Who it is for:** SerDes and signal-integrity engineers who want to know
 where ML really helps, ML researchers who want a realistic test bed, and
@@ -49,9 +57,10 @@ the FFE and DFE tune, measure the signal quality, and repeat. A good search
 here tries about 110 of the 1,715 settings, and every try costs start-up
 time.
 
-**The idea.** Listen to the link for a moment. **Predict** the signal quality
-of every setting with a physics model, plus a little machine learning where
-physics is blind. Then try only the best 1 to 3 settings.
+**The idea.** Listen to the link for a moment: record known symbols at a few
+settings. **Predict** the signal quality of every setting with a physics
+model. Then try only the best few settings. Machine learning is added only
+where physics turns out to be blind.
 
 ```mermaid
 flowchart LR
@@ -64,8 +73,8 @@ flowchart LR
     end
     subgraph PREDICT["Goal: predict"]
         direction TB
-        Q1["Listen:<br/>3 short bursts"] --> Q2["Predict the quality<br/>of all 1,715 settings"]
-        Q2 --> Q3["Try only<br/>the best 1 to 3"]
+        Q1["Listen:<br/>17,600 known symbols<br/>at 4 settings"] --> Q2["Predict the quality<br/>of all 1,715 settings"]
+        Q2 --> Q3["Try only<br/>the best few"]
     end
 ```
 
@@ -79,6 +88,9 @@ flowchart LR
 | Setting | One combination of the CTLE's four controls: a low-frequency shelf and three peaking stages. There are 1,715 settings |
 | Reference setting | One fixed setting, `ctle-S0-L2-M2-H2`, used as the default for comparison |
 | Regret | The eye SNR that a chosen setting loses against the best setting, in dB. 0 dB means it picked the best |
+| 95th percentile | 95% of the links lose this much or less. It shows the bad cases that a mean hides |
+| Known symbols | A test pattern the receiver knows in advance, so it can compare what it receives with what was sent |
+| Physics selector | Predicts the eye SNR of every setting from a short recording of known symbols, with formulas instead of trial runs |
 | Coarse-to-fine search | Try a coarse grid of settings, then try the settings near the best one |
 | Taps | The coefficients of an FFE or DFE. More taps can remove more smear |
 | Clock recovery | Finds the moment to sample each symbol. Mueller–Müller (MM) samples once per symbol; bang-bang (BB) also samples between symbols |
@@ -113,6 +125,13 @@ Each receiver is tested on 24 simulated links, one for every mix of:
 Every link also has transmitter noise, level mismatch, noise inside the CTLE
 and jitter; with crosstalk on, the neighbors' clocks drift.
 
+Stage 2 tests the physics selector on 56 more links, 80 in all per receiver:
+
+| New links | Count | What they are |
+|---|---|---|
+| Random mixes | 32 | Every factor at a random value in its range: loss 12–28 dB, both loss shapes and everything between, noise, crosstalk (a quarter without), noise inside the CTLE, level mismatch, transmitter noise and jitter |
+| Stress links | 24 | Two base links (12 and 28 dB loss, with crosstalk), each alone and with one effect made strong: reflections, transmitter FFE, level mismatch, transmitter noise, noise inside the CTLE, jitter, or a chip process corner |
+
 ### How to read the figure
 
 The figure is at the top of this page.
@@ -123,12 +142,14 @@ The figure is at the top of this page.
   - The colors are three lists of settings: 125 (the V1 list), 625 (adds the
     low-frequency shelf) and 1,715 (two stronger codes for each peaking
     stage). A longer list finds a better setting.
-- **Right: what must a new method beat?** How much eye SNR each way of
-  choosing loses against the best setting. Lower is better.
+- **Right: how well does each way of choosing do?** How much eye SNR each
+  way of choosing loses against the best setting. Lower is better.
   - The dot is the mean over P1 to P4; the line runs from the best receiver
     to the worst.
-  - The dashed line is the V2 target, 0.05 dB. Only the search comes close,
-    and it tries about 110 settings per link.
+  - The dashed line is the V2 target, 0.05 dB. The search reaches it on
+    average by trying about 110 settings per link. The physics selector
+    (Stage 2) reaches it on average too, after one recording of 17,600 known
+    symbols, and trains the receiver only once, on its pick.
 
 ### The numbers
 
@@ -140,6 +161,7 @@ The right panel, receiver by receiver (mean regret in dB, lower is better):
 | Best fixed CTLE | 1.16 | 0.68 | 0.47 | 0.63 | 1 |
 | One CTLE per loss level | 0.14 | 0.07 | 0.08 | 0.41 | 1 |
 | Coarse-to-fine search | 0.04 | 0.02 | 0.00 | 0.13 | About 110 |
+| **Physics selector (Stage 2)** | **0.03** | **0.04** | **0.04** | **0.06** | **1, after a 17,600-symbol recording** |
 
 - **Reference CTLE:** the same fixed setting for every link.
 - **Best fixed CTLE:** the one setting that is best on average. It is chosen
@@ -149,8 +171,54 @@ The right panel, receiver by receiver (mean regret in dB, lower is better):
   loss.
 - **Coarse-to-fine search:** tries about 110 settings on each link and keeps
   the best.
+- **Physics selector:** records known symbols at four settings, computes the
+  eye SNR of all 1,715 settings, and picks the best. It tries no other
+  setting.
 - Even the search misses the target on P4: 0.13 dB on average, and more than
   0.2 dB on a third of the links.
+
+### Stage 2: physics picks the CTLE
+
+The physics selector was tested on all 80 links per receiver. Its gate, fixed
+before the run: a mean regret of at most 0.1 dB for every receiver.
+
+| Way of choosing the CTLE (80 links) | P1 | P2 | P3 | P4 | Cost before the choice |
+|---|---|---|---|---|---|
+| **Physics selector** | **0.024** | **0.037** | **0.035** | **0.060** | 17,600 known symbols |
+| Physics, then try its 5 best picks | 0.009 | 0.019 | 0.020 | 0.030 | 17,600 symbols + 5 tries |
+| Coarse-to-fine search | 0.050 | 0.012 | 0.004 | 0.124 | About 110 tries: about 11 million symbols |
+| One CTLE per loss level | 0.195 | 0.104 | 0.103 | 0.282 | The loss must be known |
+| Reference CTLE | 2.80 | 1.42 | 0.97 | 1.99 | None |
+
+Mean regret in dB, lower is better. What this shows:
+
+- **The gate passed for all four receivers:** 0.02 to 0.06 dB against the
+  0.1 dB limit, and no pick was an invalid setting.
+- **About 600 times fewer symbols than the search:** 17,600 against about
+  11 million (about 110 tries of 100,000 symbols each).
+- **Better than the search where the search is weakest:** for P4, 0.060
+  against 0.124 dB, with 5 links above 0.2 dB against 22 (of 80). For P1,
+  0.024 against 0.050 dB. For P2 and P3 the search loses less (0.012 and
+  0.004 dB), at the cost of its 11 million symbols.
+- **Trying the 5 best picks meets the V2 quality target** on all four
+  receivers: a mean of 0.009 to 0.030 dB, and a 95th percentile of at most
+  0.14 dB (target: 0.05 and 0.2 dB). The final test on new links is Stage 7.
+- **The formula is nearly exact; the short recording causes almost all of
+  the loss.** Given the true pulse and noise, the same formula loses less
+  than 0.003 dB on average. The rest comes from estimating the noise. The hardest link for
+  P1 to P3 has strong noise inside the CTLE (0.27 to 0.43 dB lost): the
+  recording takes that noise for input noise.
+
+Limits:
+
+- **Neighbor clocks locked to the link's clock** are an artificial case from
+  Stage 1b: the best setting then samples where the neighbors are quiet, and
+  the selector, which averages over the neighbors' phase, loses 0.30 to
+  0.41 dB for P1 to P3. Real neighbor clocks drift, so the gate leaves this
+  case out. P4 is not affected (0.08 dB).
+- **Pass or fail:** with 11 dB as the eye SNR below which a link counts as
+  failing, the physics pick changed the verdict once in 234 cases that can
+  pass (P4: 10.96 dB instead of 11.12 dB).
 
 ### Progress by stage
 
@@ -162,13 +230,14 @@ V2 moves in small stages. Each stage has a gate, fixed before it runs.
 | V2 Stage 1a | Does the CTLE choice matter in a realistic receiver? | Yes: the best setting beats the reference by 1.1 to 3.0 dB on average |
 | Range probe | Do the settings need more boost? | A little (0.10 to 0.35 dB on average), so each stage got two more codes: 1,715 settings |
 | V2 Stage 1b | Does it still matter with more real-world effects? | Yes: 0.9 to 2.7 dB (the figure above) |
-| V2 Stage 2 | Can physics alone pick the setting from three short bursts? | Next |
+| V2 Stage 2 | Can physics alone pick the setting from a short recording? | Yes: it loses 0.02 to 0.06 dB on average (gate: 0.1 dB), from 17,600 known symbols |
+| V2 Stage 3 | Can a short, fast measurement check the top picks as well as a long one? | Next |
 
 ## The plan for V2
 
 ```mermaid
 flowchart LR
-    L["Listen:<br/>3 short bursts<br/>of known symbols"] --> P["Physics:<br/>predict the eye SNR<br/>of every setting"]
+    L["Listen:<br/>known symbols<br/>at 4 settings"] --> P["Physics:<br/>predict the eye SNR<br/>of every setting"]
     P --> ML["ML:<br/>correct the prediction<br/>where physics is blind"]
     ML --> T["Try the<br/>best 1 to 3"]
     T --> C{"As good as<br/>predicted?"}
@@ -177,13 +246,17 @@ flowchart LR
     F --> V
 ```
 
-- **Listen.** Three short bursts of known symbols, about 4,000 each.
-- **Physics.** From the bursts, estimate the pulse response, the noise and
-  the timing, then compute the eye SNR of every setting.
-- **ML.** With one sample per symbol, physics cannot see aliasing, or where
-  clock recovery will lock. A small model learns only that correction.
-- **Check.** Try the best 1 to 3 settings. If they disappoint, fall back to
-  the search. Either way, verify the final choice on new data.
+- **Listen (done, Stage 2).** 17,600 known symbols, recorded in turn at four
+  CTLE settings; one of them samples half a symbol later.
+- **Physics (done, Stage 2).** From the recording, estimate the pulse
+  response, the noise and the level mismatch; then compute where each
+  setting's clock recovery locks and what eye SNR its FFE and DFE reach.
+- **ML (Stage 5).** A receiver that cannot sample half a symbol later cannot
+  see aliasing or the lock point. A small model would learn only that
+  correction; Stage 5 first checks whether it is needed.
+- **Check (Stages 3 and 6).** Try the best few settings with a short
+  measurement. If they disappoint, fall back to the search. Either way,
+  verify the final choice on new data.
 
 COM (the Channel Operating Margin of the IEEE 802.3 Ethernet standard)
 already computes the best CTLE from a known pulse response. The new part here
@@ -218,15 +291,21 @@ From the repository root, with Python 3.10 or newer:
 ```bash
 python -m pip install -e ".[dev,ml,demo]"
 python -m serdes_sim.ctle_v2b_diagnostic --quick   # 3–5 minutes: checks that everything works
-python -m serdes_sim.ctle_v2b_diagnostic           # the full run: 2–3 hours on 8 cores
+python -m serdes_sim.ctle_v2b_diagnostic           # Stage 1b: 2–3 hours on 8 cores
 python -m serdes_sim.ctle_v2b_analysis data/ml_equalizer/v2-stage1b-diagnostic
-python examples/ml_results_figure.py data/ml_equalizer/v2-stage1b-diagnostic
+python -m serdes_sim.ctle_v2_validation_labels     # Stage 2 labels: about 4 hours
+python -m serdes_sim.ctle_v2_selector --labels data/ml_equalizer/v2-stage1b-diagnostic \
+    data/ml_equalizer/v2-stage2-labels --output data/ml_equalizer/v2-stage2-selector   # about 40 minutes
+python examples/ml_results_figure.py data/ml_equalizer/v2-stage1b-diagnostic \
+    --selector data/ml_equalizer/v2-stage2-selector
 ```
 
-- The full run writes its results to `data/ml_equalizer/v2-stage1b-diagnostic/`.
-  Start with `report.md`.
-- The analysis adds `analysis.md` to that folder; the last command redraws
-  the figure at the top of this page.
+- Each run writes its results to a new folder under `data/ml_equalizer/`.
+  Start with its `report.md`.
+- The analysis adds `analysis.md` to the Stage 1b folder; the last command
+  redraws the figure at the top of this page.
+- Runs of hours: read "Long runs" in the commands document first. The
+  Stage 2 tools save each finished task and continue with `--resume`.
 - Every command, for Windows PowerShell and for Linux (WSL), is in
   [ML_EQUALIZER_COMMANDS.md](docs/design_doc/ML_EQUALIZER_COMMANDS.md).
 
@@ -294,6 +373,7 @@ The tests include unit tests and a clean run of all seven tutorials.
 | ML track V1 (frozen): catalog, evaluator, dataset, ranker, held-out test | `ctle_cascade`, `ctle_benchmark`, `ctle_dataset`, `ctle_ranker`, `ctle_test_eval` |
 | ML track V2: catalog, AFE and PVT; receiver profiles, impairments and evaluator | `ctle_cascade_v2`, `ctle_benchmark_v2` |
 | ML track V2: diagnostics and analysis | `ctle_v2_diagnostic`, `ctle_v2_range_probe`, `ctle_v2b_diagnostic`, `ctle_v2_analysis`, `ctle_v2b_analysis` |
+| ML track V2: physics selector, its labels and its test; checkpoints for long runs | `ctle_physics_v2`, `ctle_v2_validation_labels`, `ctle_v2_selector`, `ctle_v2_checkpoint` |
 
 ### Validation and limits
 

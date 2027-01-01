@@ -44,9 +44,11 @@ and the design docs.
   link-training engineers, and it must stay clear to a newcomer: simple
   English, and every term (P1–P4, eye SNR, regret, ...) defined before it is
   used. It names no companies and claims nothing beyond the measured
-  simulation results. Its top figure is drawn by
-  `examples/ml_results_figure.py` from the Stage 1b run (tested in
-  `tests/test_ml_results_figure.py`).
+  simulation results. Its top figure (`docs/figures/ml_results.png`) is drawn
+  by `examples/ml_results_figure.py` from the Stage 1b run plus, with
+  `--selector`, the Stage 2 selector run (tested in
+  `tests/test_ml_results_figure.py`). Drawing it measures nothing, so Claude
+  may run it.
 
 ## Working rules from the user
 
@@ -138,7 +140,8 @@ and the design docs.
   own `.venv` (`python3 -m ...`); see "Environment setup" in
   `ML_EQUALIZER_COMMANDS.md`.
 - Full suite: `python -m pytest -q`. It takes 7–8 minutes; on 2026-12-31
-  (with the Stage 2 modules and checkpoints) the result was 532 passed, 1 skipped.
+  (with the Stage 2 modules, checkpoints and figure) the result was 541 passed,
+  1 skipped.
 - Windows quirks:
   - run scripts that print non-ASCII text with `python -X utf8`;
   - `pandas` is not installed;
@@ -162,18 +165,28 @@ The run was lost twice:
 `<output>.checkpoint/` and take `--resume` (`ctle_v2_checkpoint.py`).
 `ML_EQUALIZER_COMMANDS.md` has a "Long runs" section.
 
+**What then worked (2026-12-31).** The labels (224 tasks, 225 minutes) and
+the selector (128 scenarios, 40 minutes) both finished without a stop or any
+data loss. The recipe, now "Long runs" in the commands doc:
+
+1. the keep-awake script in its own PowerShell window;
+2. the run in the foreground of a second window, with the venv active:
+   `python -u -m ... --workers 6 --output ... | Tee-Object -FilePath "$HOME\<name>.log"`;
+3. no keys pressed in that window; the log watched from a third one.
+
 **Rules for the next long command you hand the user:**
 
-- **Give WSL commands with `nohup python3 -u ...`.** For Windows, give a
-  foreground command only; never `Start-Process -NoNewWindow`, never bash
-  syntax (`nohup`, `&`, `tail`) for PowerShell.
+- **Give that PowerShell recipe** (the user runs from PowerShell). WSL with
+  `nohup python3 -u ...` is the alternative. Never `Start-Process
+  -NoNewWindow`, and never bash syntax (`nohup`, `&`, `tail`) for PowerShell.
 - **Tell the user to keep the PC awake** (the script in "Long runs").
 - **Any new tool that runs an hour or more must checkpoint.** Reuse
   `ctle_v2_checkpoint.Checkpoint` and give it a `--resume` flag.
 - **Give time estimates measured on the user's laptop.** It has 4 cores and
   8 threads (i7-8550U) and 16 GB of RAM, and VS Code uses about 5 GB of
-  that. The Stage 2 label tasks took about 7 minutes per task and worker;
-  the first estimate of 1.5–2.5 hours was half the real time.
+  that. The Stage 2 label tasks took about 6 minutes per task and worker
+  with 6 workers (7 workers were no faster); the first estimate of
+  1.5–2.5 hours was about half the real time.
 - **When the user says "it's stuck", check the facts first** (read-only,
   PowerShell):
   - the log's last write time;
@@ -215,14 +228,15 @@ The run was lost twice:
     (`ML_EQUALIZER_ALGORITHM_AND_MODEL.md` is tracked since Stage 2, at the
     user's request; keep it updated like the other docs.)
 
-## Status snapshot (2026-12-30)
+## Status snapshot (2026-12-31)
 
 **Merged.** Stage 1a (PR #6), then the Stage 1a analysis tool and the range
 probe (PR #7), then Stage 1b with its analysis, doc rewrites and README
 figure (PR #8, squash 97eaf37).
 
-**In progress: Stage 2** on branch `v2-stage2-physics-selector` (code, tests
-and docs written; data not run yet). See "Stage 2 design" below.
+**Stage 2 done, awaiting merge** on branch `v2-stage2-physics-selector`: the
+code, the checkpoints, both runs, the analysis and the docs are committed.
+Next: Stage 3 (fast evaluator) on a new branch after the squash merge.
 
 **Results so far** (mean oracle headroom over `ctle-S0-L2-M2-H2`):
 
@@ -236,6 +250,28 @@ and docs written; data not run yet). See "Stage 2 design" below.
   (5 × 7³ = 1,715 candidates), shelf unchanged.
 - **Stage 1b** (benchmark `ml-equalizer-3stage-sim-v2b`): the user's run is
   in `data/ml_equalizer/v2-stage1b-diagnostic` and is analyzed.
+- **Stage 2** runs: `data/ml_equalizer/v2-stage2-labels` and
+  `data/ml_equalizer/v2-stage2-selector`, analyzed (algorithm note §8.4).
+
+**Stage 2 findings** (four-setting design, 80 validation scenarios per
+profile):
+
+| | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| Physics, mean regret (gate ≤ 0.1 dB) | 0.024 | 0.037 | 0.035 | 0.060 |
+| Physics, best of its top 5 | 0.009 | 0.019 | 0.020 | 0.030 |
+| Coarse-to-fine (about 110 measurements, about 11M symbols) | 0.050 | 0.012 | 0.004 | 0.124 |
+
+- 17,600 acquisition symbols, about 600× fewer than coarse-to-fine. Physics
+  beats it for P4 (5 against 22 scenarios above 0.2 dB) and for P1.
+- The oracle's regret is below 0.003 dB: the error is in the estimates,
+  chiefly the noise split (strong σ_HF is taken for input noise; P4 at 28 dB
+  with high noise moves input noise into TX noise). Without setting C the
+  regret grows 1.4–2×.
+- `stress` (fixed-phase aggressors, not gated): P1–P3 0.30–0.41 dB, P4
+  0.08 dB.
+- Run times on the user's laptop (6 workers): labels 225 min, selector
+  40 min, both without a stop (recipe: "Long runs" in the commands doc).
 
 **Stage 1b findings:**
 
@@ -269,6 +305,4 @@ and docs written; data not run yet). See "Stage 2 design" below.
 - Gate: the four-setting design's mean regret ≤ 0.1 dB per profile on the
   `extended`, `continuous` and `stress-drift` families, with no invalid choice.
   `base` and `stress` are reported with the fixed-phase caveat.
-- User runs next: `ctle_v2_validation_labels` (about 4 hours on the user's laptop; see "Long data runs"), then
-  `ctle_v2_selector` on the Stage 1b run plus the new labels (commands doc,
-  section 7).
+- Both runs are done (see "Stage 2 findings" above).

@@ -1,8 +1,9 @@
 # CTLE selection: algorithm and model
 
-**Status, 2026-12-30.** V1 is finished and frozen. In V2, the benchmark
-(Stages 1a and 1b) is done, and the physics selector (Stage 2) is next.
-Everything here is a software simulation, not measured hardware.
+**Status, 2026-12-31.** V1 is finished and frozen. In V2, the benchmark
+(Stages 1a and 1b) and the physics selector (Stage 2) are done: the Stage 2
+gate passed for all four receiver profiles. The fast evaluator (Stage 3) is
+next. Everything here is a software simulation, not measured hardware.
 
 ## 1. The problem
 
@@ -43,6 +44,9 @@ There are three ways to pick:
 | Scenario | One simulated link: loss, skin-effect share, noise, crosstalk, random seed and impairments |
 | Profile | A receiver type in V2: its equalizer and its clock recovery (P1–P4) |
 | Floor | 11 dB. Below it a link counts as failing (pre-FEC BER about 1.5e-4) |
+| Acquisition | The known symbols the receiver records at a few reference settings before it chooses (Stage 2: 17,600) |
+| Figure of merit | A formula that gives a candidate's eye SNR from its pulse response and noise, without training an equalizer (as in COM) |
+| True-input check | The same figure of merit fed with the scenario's true pulses and noise. Its regret is the formula's own error; the selector adds the estimation error |
 
 Units: frequency in cycles per UI (Nyquist is 0.5), time in UI.
 
@@ -185,7 +189,7 @@ V1 did not shorten the search and gave no BER gain.
 | Crosstalk is added after the CTLE | Crosstalk is the same for every candidate, so peaking has no crosstalk cost | Crosstalk passes through the victim's CTLE |
 | Each candidate is sampled at its own peak | Timing that no real receiver has | Mueller–Müller or bang-bang clock recovery |
 | No front-end filter | 55–69% of the noise after the CTLE aliases from above Nyquist | A front-end low-pass filter (AFE) |
-| One reference observation at one sample per UI | It cannot tell apart signal parts that fold onto the same frequency, so it predicts other candidates poorly | A second burst half a UI later (section 6.1) |
+| One reference observation at one sample per UI | It cannot tell apart signal parts that fold onto the same frequency, so it predicts other candidates poorly | A reference setting sampled half a UI later, A/2 (section 6.1) |
 | Reference features outside the training range | 93% fallback | Physics first; ML only as a correction |
 
 Two design questions from V1:
@@ -214,8 +218,8 @@ flowchart LR
         a2 --> a3["Measure<br/>the top 5"]
         a3 --> a4["Fallback when inputs leave<br/>the training range: 93%"]
     end
-    subgraph V2G ["V2, planned"]
-        b1["3 bursts: CTLE A, A half<br/>a UI later, CTLE B"] --> b2["Physics scores<br/>1,715 candidates"]
+    subgraph V2G ["V2: physics built (Stage 2), the rest planned"]
+        b1["4 reference settings: A, A half<br/>a UI later, B, C; 17,600 symbols"] --> b2["Physics scores<br/>1,715 candidates"]
         b2 --> b3["ML correction,<br/>only if needed"]
         b3 --> b4["Measure<br/>the top 1–3"]
         b4 --> b5["Fallback when a measurement<br/>disagrees with its prediction"]
@@ -374,51 +378,78 @@ The same search, on four controls:
 
 With every term off, Stage 1b reproduces Stage 1a bit for bit.
 
-## 6. The planned selector (Stages 2–7)
+## 6. The V2 selector (Stage 2 built, Stages 3–7 planned)
 
-### 6.1 Reference observation: three short bursts
+### 6.1 Reference acquisition: four settings, interleaved
+
+The transmitter sends a known PRBS13 pattern (PAM4, Gray-coded). The receiver
+records it at four reference settings:
+
+| Setting | CTLE | Sampling | What it is for |
+|---|---|---|---|
+| A | `ctle-S0-L2-M2-H2` (the reference CTLE) | At its clock-recovery lock | The pulse |
+| A/2 | The same | Half a UI later | With A: the pulse every half UI, free of aliasing |
+| B | `ctle-S0-L2-M2-H-2` (high stage at its strongest code) | At its lock | Tells input noise from HF-stage noise |
+| C | `ctle-S0-L-2-M-2-H2` (low and mid stages at their strongest codes) | At its lock | A third noise shaping, so the noise split is well posed |
 
 ```mermaid
 flowchart LR
-    B1["Burst 1<br/>reference CTLE A, phase 0"] --> P["Pulse every half UI:<br/>alias-free transfer and timing"]
-    B2["Burst 2<br/>CTLE A, phase + 0.5 UI"] --> P
-    B1 --> N["Noise split:<br/>input noise vs noise after the CTLE"]
-    B3["Burst 3<br/>CTLE B, far from A in noise gain"] --> N
+    subgraph R1["Round 1 of 4"]
+        direction LR
+        a["A<br/>100 + 1,000"] --> ah["A/2<br/>100 + 1,000"] --> b["B<br/>100 + 1,000"] --> c["C<br/>100 + 1,000"]
+    end
+    R1 --> R2["Rounds 2, 3, 4:<br/>the same"]
 ```
 
-- Each burst is about 4,000 known symbols (QPRBS13).
-- Burst 2 needs a receiver that can shift its sampling phase by half a UI.
-  A receiver that cannot is "baud-rate only" (Track B, section 6.4).
+- **Length.** Each visit drops 100 symbols (settling and relock) and records
+  1,000. Four rounds of four visits: 4 × 4 × 1,100 = **17,600 symbols**.
+- **Why interleave.** Aggressor clocks drift (100 ppm in the labels). Separate
+  long bursts would each see a different crosstalk phase, so their noise could
+  not be compared. Short interleaved visits let all four settings see the same
+  phases.
+- **Why setting C.** Without it (A, A/2, B: 13,200 symbols), the noise split
+  is poorly conditioned: condition number about 81 instead of 37, and twice
+  the regret (section 8.4).
+- **Why A/2.** One sample per UI cannot tell apart signal parts that fold onto
+  the same frequency. A plan prototype gave a rank correlation of −0.22 to
+  0.63 with one sample per UI, and 0.999 to 1.000 with the half-UI pair.
 
-Why burst 2 matters (plan prototype, analytic truth, FFE 1+1+4):
-
-| Reference observation | Rank correlation of predicted and true scores |
-|---|---|
-| One burst, one sample per UI | −0.22 to 0.63 |
-| Two bursts half a UI apart | 0.999 to 1.000 |
-| Two bursts, CTLE ±12% off nominal (PVT) | At least 0.97 |
-
-### 6.2 Physics selector (Stage 2)
+### 6.2 Physics selector (Stage 2, `v2-physics-selector-v1`)
 
 ```mermaid
 flowchart TD
-    R["Bursts 1–3"] --> PE["Pulse by least squares:<br/>−4..+40 UI, plus a tail model"]
-    R --> NS["Noise split by NNLS<br/>from residual lags 0..3"]
-    R --> TE["TX SNR and RLM<br/>from the level means"]
-    PE --> TR["Move the pulse to every candidate:<br/>multiply by candidate response ÷ response of A"]
-    TR --> TM["Timing model:<br/>where each candidate locks"]
-    TM --> FOM["Score per candidate:<br/>Wiener SNR for an FFE,<br/>MMSE-DFE SNR for P4"]
+    R["Acquisition:<br/>A, A/2, B, C"] --> PE["1. Pulse fit per setting:<br/>taps −4..+40 UI, exponential tail to +200 UI"]
+    PE --> RL["2. Level mismatch (RLM):<br/>one extra regressor"]
+    PE --> TR["3. Transfer: the half-UI pulse of A<br/>× H_candidate / H_A (nominal design)"]
+    TR --> TM["4. Timing: each candidate's lock,<br/>with the receiver's own rule"]
+    PE --> NS["5. Noise split: NNLS on residual lags 0–3<br/>of A, B, C; 5 sources"]
+    TM --> FOM["6. Figure of merit per candidate:<br/>Wiener FFE, ideal-feedback DFE for P4"]
     NS --> FOM
-    TE --> FOM
-    FOM --> RK["Rank all candidates"]
+    RL --> FOM
+    FOM --> PICK["7. Pick the best prediction"]
 ```
 
-- It works like COM (the IEEE 802.3 Channel Operating Margin): an analytic
-  score from a pulse response. The new part is a pulse estimated online from
-  a few thousand symbols.
-- Cost: one small solve per candidate, under 5 million multiply-adds for 625
-  candidates.
-- **Exit gate:** mean top-1 regret ≤ 0.1 dB on validation families.
+| Step | What it does |
+|---|---|
+| 1. Pulse fit | Least squares on the known pattern: free taps from −4 to +40 UI around the cursor, then a sum of exponentials (time constants 5, 20 and 80 UI) out to +200 UI, because the shelf acts on a long tail |
+| 2. RLM | The inner PAM4 levels are fitted as one extra regressor at A, B and C. Mean error below 0.001 |
+| 3. Transfer | A's pulse every half UI, times the ratio of the nominal CTLE responses. The AFE cancels in the ratio. Only the nominal design is used, not the chip's PVT corner |
+| 4. Timing | The Mueller–Müller (P1–P3) or bang-bang (P4) rule on each rebuilt pulse, at 1/64 UI. Mean lock error 0.006–0.007 UI |
+| 5. Noise split | The autocorrelation of the fit residual (lags 0–3) at A, B and C gives 12 equations for 5 non-negative variances: input noise, crosstalk (flat coupling, averaged over the aggressor phase), HF-stage noise, post-CTLE noise and TX noise. Each source has a known shape through each setting |
+| 6. Figure of merit | For each candidate: its pulse, its noise (each source through that candidate), its sampling phase and the jitter term go into the profile's Wiener FFE (plus an ideal-feedback DFE for P4). The SNR of the three eyes follows from the RLM levels; the score is the smallest |
+| 7. Pick | The candidate with the highest predicted score |
+
+The selector knows only what a receiver could know: the pattern, its own
+samples, the nominal catalog and its own profile. It does not know the
+channel, the noise levels, the crosstalk, the jitter or the PVT corner.
+
+**Cost.** About 540 million multiply-adds for the 1,715 candidates (P1 538
+million, P3 546 million). Per candidate, 317 thousand, of which 266 thousand
+are the lock search. A table of the nominal catalog (transfer ratios and noise
+shapes) is built once per CTLE design and is not part of this cost.
+
+**Exit gate:** mean top-1 regret ≤ 0.1 dB on the validation families, with no
+invalid choice. **Passed** for all four profiles (section 8.4).
 
 ### 6.3 Fast evaluator (Stage 3)
 
@@ -435,8 +466,8 @@ flowchart TD
 
 ### 6.4 ML: a small correction on top of physics (Stage 5)
 
-*Baud-rate physics* uses bursts 1 and 3 only; *half-UI physics* also uses
-burst 2. Without burst 2, physics cannot see aliasing or each candidate's
+*Baud-rate physics* uses settings A, B and C only; *half-UI physics* also
+uses A/2. Without A/2, physics cannot see aliasing or each candidate's
 sampling phase. ML learns that missing part:
 
 ```text
@@ -455,11 +486,14 @@ flowchart LR
 - **Link context:** cursor-to-ISI ratio, tail estimate, residual lags and
   the noise-split estimates.
 - **Gate first:** if baud-rate physics already has mean regret below 0.1 dB
-  on validation, stop: no ML.
+  on validation, stop: no ML. Stage 2 measured half-UI physics (with A/2) at
+  0.024–0.060 dB; baud-rate physics is measured in Stage 5.
 - **Success test (H_ML):** on held-out channel families, ML closes at least
   80% of the regret gap between baud-rate physics and half-UI physics, with
   the same number of measurements.
-- **Track A** (a receiver that has burst 2): a correction on half-UI physics.
+- **Track B** (a "baud-rate only" receiver, which cannot sample at A/2):
+  the correction above. This is where ML can help.
+- **Track A** (a receiver that can sample at A/2): a correction on half-UI physics.
   The expected gain is about 0; it is run once as a check.
 
 ### 6.5 Selection and stopping
@@ -484,7 +518,7 @@ flowchart TD
 **Cost** counts symbols, not candidates:
 
 ```text
-cost = reference bursts + sum over measured candidates (settle + train + measure)
+cost = reference acquisition + sum over measured candidates (settle + train + measure)
        + fallback + verification
 ```
 
@@ -495,6 +529,10 @@ Planning estimates for 625 candidates:
 | Coarse-to-fine, full evaluator | 9.6–16.1 million |
 | Coarse-to-fine, fast evaluator | 1.0–1.6 million |
 | Physics plus 1–2 fast measurements | About 22,000–44,000 |
+
+Measured in Stage 2 (1,715 candidates): the acquisition is 17,600 symbols;
+coarse-to-fine with the full evaluator measured 106–114 candidates of 100,000
+symbols each, about 11 million symbols.
 
 **Pass bar** (fresh holdout, in priority order):
 
@@ -530,8 +568,8 @@ flowchart LR
     S6 --> S7["7 Freeze and holdout"]
     classDef done fill:#d4edda,stroke:#2e7d32
     classDef next fill:#fff3cd,stroke:#b7950b
-    class S1a,S1b done
-    class S2 next
+    class S1a,S1b,S2 done
+    class S3 next
 ```
 
 | Stage | Content | Exit gate | Status |
@@ -539,9 +577,9 @@ flowchart LR
 | 0 | Baselines on the saved V1 data | Reproduces the plan's V1 numbers | Not built |
 | 1a | Shelf, AFE, profiles P1–P4, crosstalk through the CTLE, clock recovery | Mean headroom ≥ 0.5 dB for one profile, 625 candidates | Passed (PR #6) |
 | — | Catalog-range probe | — | "Widen" (PR #7) |
-| 1b | Reflections, TX terms, σ_HF, jitter, clock drift, PVT; 1,715 candidates | The same gate on the `extended` family, 1,715 candidates | Passed (2026-12-30) |
-| 2 | Physics selector | Mean top-1 regret ≤ 0.1 dB on validation | Next |
-| 3 | Fast evaluator | ≤ 0.05 dB added regret | — |
+| 1b | Reflections, TX terms, σ_HF, jitter, clock drift, PVT; 1,715 candidates | The same gate on the `extended` family, 1,715 candidates | Passed (PR #8) |
+| 2 | Physics selector | Mean top-1 regret ≤ 0.1 dB on validation | Passed (2026-12-31): 0.024–0.060 dB |
+| 3 | Fast evaluator | ≤ 0.05 dB added regret | Next |
 | 4 | Dataset v2 (stress matrix) | Manifest, leakage and factor-correlation checks | — |
 | 5 | ML gate, then the correction MLP | Gate: baud-rate physics regret ≥ 0.1 dB. Exit: H_ML met | — |
 | 6 | Fallback rule | Fallback and failure rates | — |
@@ -556,8 +594,10 @@ flowchart LR
 | 2026-12-22 | V1 Phases 4 and 5 (PR #5) | Generalization test, more training families, a fresh holdout. V1 frozen |
 | 2026-12-29 | V2 Stage 1a (PR #6) | Shelf stage (625), AFE, P1–P4, crosstalk through the CTLE, clock recovery, σ_post |
 | 2026-12-29 | Analysis tool and range probe (PR #7) | The probe says: widen every stage to codes −2..4 |
-| 2026-12-29 | V2 Stage 1b (commit ebd9352) | 1,715 candidates; reflections, TX terms, σ_HF, jitter, aggressor drift, PVT |
+| 2026-12-29 | V2 Stage 1b (PR #8) | 1,715 candidates; reflections, TX terms, σ_HF, jitter, aggressor drift, PVT |
 | 2026-12-30 | Stage 1b run analyzed | Gate passed; fixed-phase crosstalk artifact found; Stage 2 is next |
+| 2026-12-30 | V2 Stage 2 code | Physics selector (four interleaved settings), 56 more labeled scenarios with drifting aggressors, the selector diagnostic |
+| 2026-12-31 | Stage 2 runs | Gate passed for P1–P4. Checkpoints and `--resume` added after two lost label runs |
 
 This note is updated after each stage.
 
@@ -618,6 +658,49 @@ The `base` family reproduced Stage 1a exactly (625 candidates × 24 scenarios
 | Coarse-to-fine misses the quality bar for P4 | Mean regret 0.13–0.15 dB; 33% of scenarios above 0.2 dB | P4 is where a selector can beat search on quality |
 | The choice rarely decides pass or fail at 11 dB | In 0–5 of 24 scenarios per profile and family; at 28 dB the best mean SNR is 8.6–9.4 dB for P1–P3 | Report SER at calibrated stress (plan §7.2) |
 
+### 8.4 Stage 2: physics picks the CTLE
+
+The selector was scored against the full evaluator's labels on 80 validation
+scenarios per profile: the Stage 1b `extended` family (24) and two new
+families with drifting aggressors, `continuous` (32, Latin hypercube over
+all factors) and `stress-drift` (24, one strong impairment each).
+
+Mean regret (dB) on the 80 validation scenarios:
+
+| Method | P1 | P2 | P3 | P4 | Symbols before the choice |
+|---|---|---|---|---|---|
+| Physics, four settings (the gate) | **0.024** | **0.037** | **0.035** | **0.060** | 17,600 |
+| Physics, best of its top 5 (measured) | 0.009 | 0.019 | 0.020 | 0.030 | 17,600 + 5 measurements |
+| Physics, three settings (no C) | 0.047 | 0.070 | 0.072 | 0.084 | 13,200 |
+| True-input check (same formula, true pulses and noise) | 0.002 | 0.002 | 0.000 | 0.002 | — |
+| Coarse-to-fine (replayed on the labels) | 0.050 | 0.012 | 0.004 | 0.124 | About 11 million (106–114 measurements) |
+| One CTLE per loss level, leave one out | 0.195 | 0.104 | 0.103 | 0.282 | Needs the loss |
+| Reference CTLE | 2.80 | 1.42 | 0.97 | 1.99 | — |
+
+More numbers (four settings, the 80 validation scenarios):
+
+| Measure | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| 95th percentile of the regret (dB) | 0.094 | 0.151 | 0.125 | 0.276 |
+| Scenarios above 0.2 dB (physics / coarse-to-fine) | 1 / 4 | 2 / 2 | 1 / 0 | 5 / 22 |
+| Physics better / equal / worse than coarse-to-fine (±0.01 dB) | 30 / 28 / 22 | 8 / 36 / 36 | 3 / 38 / 39 | 40 / 16 / 24 |
+| 95th percentile, best of the top 5 (dB) | 0.046 | 0.102 | 0.096 | 0.138 |
+| Rank correlation of predictions and labels | 0.996 | 0.988 | 0.982 | 0.985 |
+
+**Findings:**
+
+| Finding | Numbers | What it means |
+|---|---|---|
+| The gate passed | 0.024–0.060 dB against 0.1 dB; no invalid choice | Physics alone picks the CTLE |
+| About 600× fewer symbols than the search | 17,600 against about 11 million | The cost half of the pass bar looks reachable (it is judged against the fast search of Stage 3) |
+| Better than the search for P4 | 0.060 against 0.124 dB; 5 against 22 scenarios above 0.2 dB | Where search is weakest (the DFE receiver), physics wins |
+| Measuring the top 5 meets the quality bar on validation | Mean 0.009–0.030 dB, 95th percentile at most 0.14 dB (bar: 0.05 and 0.2 dB) | K = 1–3 is chosen in Stage 6; the bar is judged on a fresh holdout in Stage 7 |
+| The formula is nearly exact | True-input regret below 0.003 dB on average | Almost all of the loss is estimation error, not model error |
+| Setting C matters | Three settings: about twice the regret, condition number 81 against 37, tails up to 0.88 dB | Keep four settings |
+| The noise split is the weak point | Strong HF-stage noise (3 mV): 0.27–0.43 dB, the split calls it input noise. P4 at 28 dB with high noise and crosstalk: 0.29–0.30 dB, the split moves input noise into TX noise | The first thing to improve, with ML or a better split |
+| The fixed-phase crosstalk artifact stays out of the gate | `stress` family, P1–P3: 0.30–0.41 dB; P4: 0.08 dB | Expected: the selector averages over the aggressor phase, and real aggressor clocks drift |
+| Pass or fail at 11 dB | Changed once in 234 scenario–profile pairs that can pass (P4: 10.96 dB against 11.12 dB) | The choice rarely decides pass or fail |
+
 ## 9. Files
 
 | Part | V1 | V2 |
@@ -626,8 +709,10 @@ The `base` family reproduced Stage 1a exactly (625 candidates × 24 scenarios
 | Evaluator and coarse-to-fine | [`ctle_benchmark.py`](../../src/serdes_sim/ctle_benchmark.py) | [`ctle_benchmark_v2.py`](../../src/serdes_sim/ctle_benchmark_v2.py) |
 | Scenarios and runs | [`ctle_dataset.py`](../../src/serdes_sim/ctle_dataset.py) | [`ctle_v2_diagnostic.py`](../../src/serdes_sim/ctle_v2_diagnostic.py), [`ctle_v2b_diagnostic.py`](../../src/serdes_sim/ctle_v2b_diagnostic.py) |
 | Analysis | — | [`ctle_v2_analysis.py`](../../src/serdes_sim/ctle_v2_analysis.py), [`ctle_v2_range_probe.py`](../../src/serdes_sim/ctle_v2_range_probe.py), [`ctle_v2b_analysis.py`](../../src/serdes_sim/ctle_v2b_analysis.py) |
+| Physics selector | — | [`ctle_physics_v2.py`](../../src/serdes_sim/ctle_physics_v2.py) |
+| Stage 2 labels and test | — | [`ctle_v2_validation_labels.py`](../../src/serdes_sim/ctle_v2_validation_labels.py), [`ctle_v2_selector.py`](../../src/serdes_sim/ctle_v2_selector.py), with [`ctle_v2_checkpoint.py`](../../src/serdes_sim/ctle_v2_checkpoint.py) for long runs |
 | Model training | [`ctle_ranker.py`](../../src/serdes_sim/ctle_ranker.py) | Stage 5 |
-| Policy and test | [`ctle_test_eval.py`](../../src/serdes_sim/ctle_test_eval.py) | Stages 2, 6 and 7 |
+| Policy and test | [`ctle_test_eval.py`](../../src/serdes_sim/ctle_test_eval.py) | Stages 6 and 7 |
 
 Documents, all in this folder:
 
@@ -637,12 +722,15 @@ Documents, all in this folder:
 - [ML_EQUALIZER_V1_AUDIT.md](ML_EQUALIZER_V1_AUDIT.md): what V1 got right and wrong.
 - [PAM4_SERDES_REFERENCE_NOTES.md](PAM4_SERDES_REFERENCE_NOTES.md): the reference PDFs in short.
 
-Saved results, under `data/ml_equalizer/`:
+Saved results, under `data/ml_equalizer/` on the machine that ran them (the
+`data/` folder is not in the repository):
 
 | Run | Folder |
 |---|---|
-| V1 Phase 5 model choice and validation | [`phase5-v1`](../../data/ml_equalizer/phase5-v1/model_selection.json) |
-| V1 Phase 5 test | [`phase5-test-v1`](../../data/ml_equalizer/phase5-test-v1/test_report.json) |
+| V1 Phase 5 model choice and validation | `phase5-v1` (`model_selection.json`) |
+| V1 Phase 5 test | `phase5-test-v1` (`test_report.json`) |
 | V2 Stage 1a | `v2-stage1a-diagnostic` |
 | V2 range probe | `v2-catalog-range-probe` |
 | V2 Stage 1b | `v2-stage1b-diagnostic` |
+| V2 Stage 2 labels | `v2-stage2-labels` |
+| V2 Stage 2 selector | `v2-stage2-selector` |
