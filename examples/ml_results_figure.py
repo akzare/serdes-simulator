@@ -1,4 +1,4 @@
-"""ML results figure for the README: does the CTLE choice matter, and how well do the ways of choosing it do?
+"""ML results figure for docs/RESULTS.md: does the CTLE choice matter, and how well do the ways of choosing it do?
 
 The figure has two panels:
 
@@ -50,7 +50,7 @@ from serdes_sim import ctle_v2_selector as selector_diagnostic
 from serdes_sim import ctle_v2b_analysis as analysis
 from serdes_sim.ctle_benchmark_v2 import RECEIVER_PROFILES
 
-# Where the README expects the figure.
+# Where docs/RESULTS.md expects the figure.
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "docs" / "figures" / "ml_results.png"
 
 # ------------------------------------------------------------------ size
@@ -266,7 +266,7 @@ def receiver_description(name: str) -> str:
     # A profile this version does not know gets no description.
     if profile is None:
         return ""
-    # A receiver with a DFE is named by its structure (the tap counts are in the README).
+    # A receiver with a DFE is named by its structure (the tap counts are in docs/RESULTS.md).
     if profile.dfe_taps:
         return "FFE + DFE"
     # An FFE-only receiver is named by its length: pre-cursor taps, the main tap and post-cursor taps.
@@ -746,7 +746,7 @@ def draw_figure(data: FigureData, path: str | Path) -> Path:
 # ------------------------------------------------------------------ command line
 def main(argv: Sequence[str] | None = None) -> int:
     """Command-line entry point: analyze a Stage 1b run (and read a Stage 2 selector run) and draw the results figure."""
-    parser = argparse.ArgumentParser(description="Draw the ML results figure of the README from a finished Stage 1b run.")
+    parser = argparse.ArgumentParser(description="Draw the ML results figure of docs/RESULTS.md from a finished Stage 1b run.")
     parser.add_argument(
         "runs",
         type=Path,

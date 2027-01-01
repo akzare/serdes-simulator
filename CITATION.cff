@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "SerDes Equalizer Lab: PAM4 SerDes simulator and CTLE-selection benchmark"
+authors:
+  - family-names: "Zare Zadeh"
+    given-names: "Armin"
+version: "0.2.0"
+license: MIT
+repository-code: "https://github.com/akzare/serdes-simulator"
+abstract: >-
+  A behavioral PAM4 SerDes simulator with tested DSP building blocks
+  (channel, CTLE, FFE and DFE, clock recovery, eye SNR, error correction)
+  and a benchmark for choosing a receiver's CTLE setting from a short
+  recording. Every method is graded against the true best of 1,715 CTLE
+  settings on simulated links. All results are simulation results.
+keywords:
+  - SerDes
+  - PAM4
+  - CTLE
+  - equalization
+  - link training
+  - signal integrity
+  - simulation
+  - benchmark

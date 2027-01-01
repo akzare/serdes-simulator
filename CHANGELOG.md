@@ -51,9 +51,26 @@
 - `ctle_v2_ml_gate`: the Stage 5 ML gate (`v2-stage5-ml-gate-v1`). It runs the four designs (`baud-rate`, `baud-rate-13200`, `a-only`, `four-setting`) on the 80 validation scenarios against the stored labels and reports the gate per profile, p95, each family, 95% intervals, the paired gap to `four-setting`, top-5 regret and, from the truth, the errors of the fitted offsets and of the half-UI samples. `--check-selector` compares `four-setting` with the Stage 2 run; `--resume` continues a stopped run.
 - `ctle_v2_baud_rate_probe` (`v2-baud-rate-probe-v1`): the gate's designs on new continuous links (seed 7300), scored against the oracle, with no labels. It refuses links whose seeds belong to the validation, calibration or prior links; `--scales` adds longer records for the later P4 step. It rewrites a rough probe by the user on the production code.
 
+**Stage 5 results (2027-01-01)**
+- The probe (24 new links, seed 7300, scored against the oracle, 21 minutes): `baud-rate` mean regret 0.025–0.052 dB, 0.002–0.022 dB above `four-setting` with every interval including 0. The frozen settings were not changed.
+- The gate closed every profile, so ML stops: `baud-rate` mean regret P1 0.028, P2 0.047, P3 0.048 and P4 0.083 dB on the 80 validation scenarios (limit 0.1 dB), with no invalid choice. The paired gap to `four-setting` (what A/2 is worth) is 0.004–0.023 dB; `a-only` loses 0.106–0.381 dB; `baud-rate-13200` 0.031–0.081 dB. `four-setting` matched the Stage 2 run in 320 of 320 choices.
+- The joint fit's half-UI error (median) is 1.0e-3 (MM) and 1.7e-3 (BB) of A's cursor squared, against 1.7e-2 and 1.1e-2 for `a-only`; its mean lock-offset errors are 0.005–0.015 UI, within one lock step.
+- The run (80 tasks) took 67 minutes with 6 workers.
+
 **Documentation (Stage 5)**
 - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 5 baud-rate physics, its priors, the designs, the gate, the diagnostic and the probe; Stage 5 commands in `ML_EQUALIZER_COMMANDS.md`.
-- README, `ML_EQUALIZER_PROPOSAL.md`, `ML_EQUALIZER_ALGORITHM_AND_MODEL.md` and `CLAUDE.md`: Stage 5 status (built, not run yet).
+- The Stage 5 result in the plan (§9.2), the benchmark document (run time and result), the commands document, the proposal, the algorithm note (new section 8.6), `docs/RESULTS.md` and the README. The claim that physics cannot see aliasing without A/2 is corrected, with a dated note, in the plan (§1, §5.2, §5.5), the algorithm note (§6.4), the proposal and the results page.
+
+**README rework (2027-01-01)** (no benchmark code or result changes)
+- `README.md`: rewritten in plain words and cut to about 1,000 words, under a new title, "SerDes Equalizer Lab: pick the best PAM4 CTLE setting without a search": the question, a three-sentence answer, one figure, three practical results, "Try it", the tutorials, links, limits and license.
+- `docs/RESULTS.md` (new): the words, the four receivers, the test links and every stage's result, moved from the README.
+- `docs/PACKAGE_GUIDE.md` (new): the DSP library, every module (the V2 modules included), the examples, validation and limits, the project layout, the video and history, moved from the README.
+- `examples/selection_cost_figure.py` (new): the README's figure, `docs/figures/selection_cost.png`. It plots the symbols used before the choice (log axis) against the mean eye SNR lost for the physics selector, the fast search and the long search, as the mean and range over P1–P4. It reads the Stage 3 run's `summary.json` only and refuses a quick run. Tested in `tests/test_selection_cost_figure.py`.
+- `examples/pick_ctle.py` (new): one new continuous link (seed 8001, outside every validation, calibration, prior and probe link). It prints the physics pick, the true best of all 1,715 settings and the fixed reference setting. Worker processes build the selector's table in pieces (each row depends only on its own setting, so the table is the same) and measure every setting. Tested in `tests/test_pick_ctle.py` on a 54-setting subset, without comparing numbers between machines.
+- `examples/ml_results_figure.py`: its figure now belongs to `docs/RESULTS.md` (text only).
+- `CITATION.cff` (new).
+- Removed the root `serdes_model_sim.ipynb`, the uncleaned original. `legacy/serdes_model_sim.ipynb` is the cleaned archive that `docs/PROVENANCE.md` describes; the original stays in the git history.
+- `ML_EQUALIZER_COMMANDS.md`: the example and the README figure's command. `CLAUDE.md`: the README rules.
 
 **Documentation (Stage 3)**
 - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 3 fast evaluator, its symbol accounting and the diagnostic; Stage 3 commands in `ML_EQUALIZER_COMMANDS.md` (the long-run recipe, with `--resume`).

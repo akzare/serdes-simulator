@@ -3,7 +3,9 @@
 Dec 29, 2026 · revision 3 (after review and reference study) · simulator-only;
 no hardware claim. Dec 31, 2026: Stage 3 pre-registration and roadmap change
 added (§9, §9.1). Jan 1, 2027: Stage 3 result recorded (§9.1); Stage 5 ML gate
-pre-registered (§9.2).
+pre-registered (§9.2). Jan 1, 2027: Stage 5 result recorded (§9.2): ML is
+closed for every profile, and the aliasing claim of §1, §5.2 and §5.5 is
+corrected.
 
 Revision 3 keeps the review response of revision 2 and adds what the reference
 documents in this folder change (§3.6–3.7, §5, §7). The code audit is in
@@ -26,6 +28,13 @@ in §11.
    repository simulates. The claim becomes: *a learned correction lets a
    baud-rate receiver match a receiver that takes an extra fractional-phase
    measurement.*
+
+   **Corrected by the Stage 5 gate (Jan 1, 2027; §9.2).** Physics without the half-UI observation can see
+   both. B and C, whose responses relative to A are known, carry A's
+   half-UI samples, and a joint fit recovers them and the lock offsets.
+   On the 80 validation scenarios it chose with a mean regret of
+   0.028–0.083 dB (limit 0.1 dB), so ML is closed for every profile. The
+   1.3 dB gap above was that of one baud-rate observation (A alone).
 4. **The v1 degeneracy is partly a catalog artifact.** The repository's three
    CTLE stages all sit between 0.07 and 0.42 cycles/UI, so they overlap, and
    one corner wins 54 of 72 test scenarios. In the published designs the three
@@ -242,6 +251,11 @@ only if its phase interpolator can be offset by half a UI during acquisition.
 Without burst 2, the receiver is in Track B (§5.5). Burst 2 is charged in the
 acquisition cost either way.
 
+**Corrected by the Stage 5 gate (Jan 1, 2027; §9.2).** A receiver without burst 2 needs no learned correction:
+baud-rate physics (A, B and C, with a joint fit of A's half-UI samples)
+chose with a mean regret of 0.028–0.083 dB, against 0.024–0.060 dB with
+burst 2.
+
 ### 5.3 Physics selector (V2.0)
 
 - LS pulse estimate over −4..+40 UI, plus the tail: either a longer window
@@ -275,6 +289,11 @@ and never used for selection.
 Stage 3 chose LS on 2,000 symbols; its frozen settings are in §9.1.
 
 ### 5.5 ML (V2.1 and later): a residual on baud-rate physics
+
+**Corrected by the Stage 5 gate (Jan 1, 2027; §9.2).** Baud-rate physics has a mean regret below 0.1 dB for
+every profile, so Track B is not built, and baud-rate aliasing (item 1 of
+the list below) is not a physical weakness of the selector. The text below
+is the plan as written before the gate.
 
 - **Track B (baud-rate-only receiver).** SNR̂(c) = SNR_phys,baud(c) + f_θ(x, c).
   - Model: one small MLP (2 × 32).
@@ -670,6 +689,35 @@ before the gate run.
 | Gate | ML open for a profile if the `baud-rate` mean regret is ≥ 0.1 dB or a choice is invalid |
 | Tool | `ctle_v2_ml_gate` (`v2-stage5-ml-gate-v1`), with checkpoints and `--resume`; `--check-selector` compares `four-setting` with the Stage 2 run |
 | Validation | The 80 scenarios of Stages 2 and 3, P1 to P4, stored LS labels |
+
+**Result (Jan 1, 2027): every profile closed; stop ML.**
+
+- **Probe** (24 new continuous links, seed 7300, scored against the oracle,
+  21 minutes): `baud-rate` mean regret 0.025 / 0.039 / 0.028 / 0.052 dB
+  (P1–P4), 0.002–0.022 dB above `four-setting`, every interval including 0.
+  The frozen settings were not changed.
+- **Gate** (80 scenarios, 67 minutes with 6 workers):
+
+| | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| `baud-rate` mean regret (95% interval) | 0.028 (0.018–0.038) | 0.047 (0.033–0.061) | 0.048 (0.033–0.062) | 0.083 (0.059–0.108) |
+| p95 | 0.095 | 0.197 | 0.187 | 0.272 |
+| Invalid choices | 0 | 0 | 0 | 0 |
+| Paired gap to `four-setting` | 0.004 (−0.004–0.012) | 0.010 (−0.004–0.024) | 0.013 (0.000–0.026) | 0.023 (0.001–0.045) |
+| `baud-rate-13200` | 0.031 | 0.031 | 0.032 | 0.081 |
+| `a-only` | 0.269 | 0.292 | 0.381 | 0.106 |
+
+- Half-UI error (median, over A's cursor squared): joint fit 1.0e-3 (MM)
+  and 1.7e-3 (BB); `a-only` 1.7e-2 and 1.1e-2; A/2 fit 7.6e-5. Mean offset
+  error, B / C: MM 0.011 / 0.015 UI, BB 0.005 / 0.007 UI.
+- `four-setting` matched the Stage 2 run in 320 of 320 choices.
+- **Decision (item 5):** stop ML; skip Stage 4's training set; go to the
+  fallback (Stage 6) and the fresh holdout (Stage 7). The claim that
+  physics cannot see aliasing without A/2 is corrected in §1, §5.2 and
+  §5.5 and in the documents that repeat it.
+- **Still open:** P4 misses the §8 quality bar with either design (mean
+  0.060 and 0.083 dB, p95 0.276 and 0.272 dB). The longer-acquisition step
+  named above is still to be pre-registered.
 
 ## 10. Deferred
 

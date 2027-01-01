@@ -44,16 +44,29 @@ and the design docs.
   - `PAM4_SERDES_REFERENCE_NOTES.md`: a summary of the reference PDFs
   - `ML_EQUALIZER_V1_AUDIT.md`
   - `ML_EQUALIZER_PROPOSAL.md`: the idea, hypotheses, rules and status
-- The README leads with the ML track (title "SerDes-ML"); the DSP library
-  and tutorials follow. Its audience is SerDes DSP, front-end and
-  link-training engineers, and it must stay clear to a newcomer: simple
-  English, and every term (P1–P4, eye SNR, regret, ...) defined before it is
-  used. It names no companies and claims nothing beyond the measured
-  simulation results. Its top figure (`docs/figures/ml_results.png`) is drawn
-  by `examples/ml_results_figure.py` from the Stage 1b run plus, with
-  `--selector`, the Stage 2 selector run (tested in
-  `tests/test_ml_results_figure.py`). Drawing it measures nothing, so Claude
-  may run it.
+- The README ("SerDes Equalizer Lab: pick the best PAM4 CTLE setting
+  without a search", since 2027-01-01) stays at most about 1,000 words:
+  question, a three-sentence answer, one figure, three practical results,
+  "Try it" (first command `python examples/pick_ctle.py`), tutorials,
+  links, limits, license.
+  - The words, receivers, test links and every stage's results are in
+    `docs/RESULTS.md`; modules, validation and layout in
+    `docs/PACKAGE_GUIDE.md`.
+  - Audience: SerDes DSP, front-end and link-training engineers, and it
+    must stay clear to a newcomer: simple English, every term defined before
+    it is used, and no stage numbers, "gate", "V2" or "P1 to P4" without an
+    explanation. It names no companies and claims nothing beyond the
+    measured simulation results.
+  - Its figure (`docs/figures/selection_cost.png`) is drawn by
+    `examples/selection_cost_figure.py` from the Stage 3 run's
+    `summary.json` (test: `tests/test_selection_cost_figure.py`). The figure
+    in `docs/RESULTS.md` (`ml_results.png`) is drawn by
+    `examples/ml_results_figure.py` (test: `tests/test_ml_results_figure.py`).
+    Drawing measures nothing, so Claude may run both.
+  - `examples/pick_ctle.py` (test: `tests/test_pick_ctle.py`) simulates one
+    new link (seed 8001) and writes nothing, so Claude may run it. Its
+    printed numbers may differ slightly between machines; tests never
+    compare them with stored values.
 
 ## Working rules from the user
 
@@ -241,11 +254,9 @@ data loss. The recipe, now "Long runs" in the commands doc:
 **Merged.** Stage 1a (PR #6), then the Stage 1a analysis tool and the range
 probe (PR #7), then Stage 1b with its analysis, doc rewrites and README
 figure (PR #8, squash 97eaf37), then Stage 2 with its runs and checkpoints
-(PR #9, squash 431620d).
+(PR #9, squash 431620d), then Stage 3 (PR #10, squash f2e2bb1).
 
-**Stage 3 done** on branch `v2-stage3-fast-evaluator` (pre-registration
-22868cc, code 0012c7a, results 6be421c; on 2027-01-01 the remote branch was
-still at 0012c7a and not merged). The user's run
+**Stage 3 done.** The user's run
 (`data/ml_equalizer/v2-stage3-fast`, 416 tasks, 67 minutes) **failed the
 gate**, recorded as pre-registered; the evaluator is not changed:
 
@@ -264,10 +275,27 @@ gate**, recorded as pre-registered; the evaluator is not changed:
 - The user's wording rules: never single out one family's number chosen
   after seeing the data (the gate is per profile over all 80 scenarios).
 
-**Stage 5 ML gate: pre-registered and built, not run** on branch
-`v2-stage5-ml-gate` (from the Stage 3 branch; pre-registration fadccea,
-plan §9.2). The user runs, in order (commands doc §9): the probe (24 links,
-seed 7300), the quick gate, then the gate (80 tasks).
+**Stage 5 ML gate done: every profile closed, stop ML** (plan §9.2). On
+branch `v2-stage5-ml-gate`, rebased on main after PR #10: pre-registration
+3bb4a61, code e8cc8e9, then the results with the README rework. The user's
+runs: the probe (`data/ml_equalizer/v2-baud-rate-probe`, 24 links, 21 min;
+no change to the frozen settings) and the gate
+(`data/ml_equalizer/v2-stage5-ml-gate`, 80 tasks, 67 min):
+
+| | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| `baud-rate` mean regret (gate: ML open at ≥ 0.1 dB) | 0.028 | 0.047 | 0.048 | 0.083 |
+| 95% interval | 0.018–0.038 | 0.033–0.061 | 0.033–0.062 | 0.059–0.108 |
+| Paired gap to `four-setting` | 0.004 | 0.010 | 0.013 | 0.023 |
+| `a-only` | 0.269 | 0.292 | 0.381 | 0.106 |
+
+- No invalid choice; `four-setting` matched Stage 2 in 320 of 320.
+- The aliasing claim (no aliasing without A/2) is corrected with dated
+  notes in plan §1, §5.2, §5.5, algorithm §6.4, the proposal and
+  `docs/RESULTS.md`.
+- Next: the fallback (Stage 6), the fresh holdout (Stage 7), and the P4
+  longer-acquisition step (P4 misses the §8 bar with either design; to be
+  pre-registered).
 
 - Designs: `baud-rate` (decides, 17,592 symbols), `baud-rate-13200`,
   `a-only` (weak baseline), `four-setting` (must match the Stage 2 run).
@@ -279,8 +307,6 @@ seed 7300), the quick gate, then the gate (80 tasks).
   prior, prefers those offsets (by 13–119 cost units, against an
   offset-prior term of 0.1–9), so a wider prior would not help. The probe
   run measures what this costs in regret.
-- Any change to the frozen settings must come from probe links only and be
-  added to plan §9.2, dated, before the gate run.
 - The user's rough probe `src/serdes_sim/baud_rate_joint_probe.py` stays
   untracked (it runs at import); never commit it.
 

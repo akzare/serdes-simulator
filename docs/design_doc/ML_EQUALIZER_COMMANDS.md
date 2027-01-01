@@ -23,9 +23,10 @@ Rules for every data command:
 - **Analysis tools** (`ctle_v2_analysis`, `ctle_v2b_analysis`) measure
   nothing. They add `analysis.md` and `analysis.json` to the run folder (or to
   `--output`) and change nothing else.
-- **The README figure** (`examples/ml_results_figure.py`) measures nothing
-  either. It writes one PNG to `docs/figures/` (or to `--output`) and replaces
-  the old one.
+- **The figure scripts** measure nothing either: `examples/selection_cost_figure.py`
+  draws the README's figure (section 8) and `examples/ml_results_figure.py` the
+  figure in `docs/RESULTS.md` (sections 6 and 7). Each writes one PNG to
+  `docs/figures/` (or to `--output`) and replaces the old one.
 
 ## Stage map
 
@@ -50,13 +51,14 @@ flowchart LR
     RP -->|chose the catalog| S1B["Stage 1b diagnostic<br/>v2-stage1b-diagnostic"]
     S1A -->|check against| S1B
     S1B --> A2["Stage 1b analysis<br/>analysis.md"]
-    S1B --> F2["README figure<br/>docs/figures"]
+    S1B --> F2["Results figure<br/>ml_results.png"]
     S1B -->|labels| SEL["Stage 2 selector<br/>v2-stage2-selector"]
     L2["Stage 2 labels<br/>v2-stage2-labels"] -->|labels| SEL
     SEL -->|physics row| F2
     S1B -->|labels| FAST["Stage 3 fast diagnostic<br/>v2-stage3-fast"]
     L2 -->|labels| FAST
     SEL -->|check against| FAST
+    FAST --> F3["README figure<br/>selection_cost.png"]
     PROBE["Stage 5 probe<br/>v2-baud-rate-probe"] -.->|first| GATE
     S1B -->|labels| GATE["Stage 5 ML gate<br/>v2-stage5-ml-gate"]
     L2 -->|labels| GATE
@@ -73,8 +75,8 @@ All folders are under `data/ml_equalizer/`.
 | 2 | `ctle_v2_validation_labels` | Labels for two more scenario families | 3.7 h | Done; no invalid measurement (2026-12-31) |
 | 2 | `ctle_v2_selector` | Can physics pick the CTLE from a 17,600-symbol acquisition? | 40 min | Gate passed, all profiles: mean regret 0.024–0.060 dB (2026-12-31) |
 | 3 | `ctle_v2_fast_diagnostic` | Does a short measurement (about 10,000 symbols) choose as well as the full evaluator? | 67 min | Gate failed: top 5 passed (0.025–0.029 dB), the fast search did not (0.059–0.081 dB) (2027-01-01) |
-| 5 | `ctle_v2_baud_rate_probe` | On new links: does physics without A/2 choose as well? | 20–40 min (estimate) | Not run yet |
-| 5 | `ctle_v2_ml_gate` | Is there room for ML? Physics without A/2 against the labels | 40–80 min (estimate) | Not run yet |
+| 5 | `ctle_v2_baud_rate_probe` | On new links: does physics without A/2 choose as well? | 21 min | `baud-rate` 0.025–0.052 dB against the oracle; no change to the frozen settings (2027-01-01) |
+| 5 | `ctle_v2_ml_gate` | Is there room for ML? Physics without A/2 against the labels | 67 min | Every profile closed: mean regret 0.028–0.083 dB, so ML stops (2027-01-01) |
 
 Times: Stages 1a and 1b on an 8-core machine; Stages 2 and 3 on a 4-core,
 8-thread laptop with 6 workers.
@@ -230,6 +232,20 @@ git status
 ```
 
 Each stage below starts with its own short test command.
+
+**The README's example** (about 75 seconds on the 4-core laptop, with
+every CPU; it writes nothing). It simulates one new link (seed 8001, outside every test, prior
+and probe link), lets the physics selector pick, and measures all 1,715
+settings to find the true best. `--receiver P1..P4` and `--seed` choose
+another receiver or link; its test is `tests/test_pick_ctle.py`.
+
+```powershell
+python examples\pick_ctle.py
+```
+
+```bash
+python3 examples/pick_ctle.py
+```
 
 ## 3. V1 phases (finished)
 
@@ -664,8 +680,8 @@ The analysis has nine sections:
 Keep each output folder unchanged after its run: it is the input of the
 analysis and of later checks.
 
-**Step 5 (optional): README figure (about 10 seconds).** Draws
-`docs/figures/ml_results.png`, the figure at the top of the README. It runs
+**Step 5 (optional): results figure (about 10 seconds).** Draws
+`docs/figures/ml_results.png`, the figure in `docs/RESULTS.md`. It runs
 the Step 4 analysis again in memory and refuses a `--quick` run. It needs
 matplotlib; install it once with `python -m pip install -e ".[demo]"`. Once
 the Stage 2 selector has run, add its row with `--selector` (section 7,
@@ -798,7 +814,7 @@ The `base` and `stress` families have aggressors at a fixed phase, so their
 regret is reported but is not part of the gate (see the benchmark
 definition).
 
-**Step 6 (optional): README figure with the physics row (about 10 seconds).**
+**Step 6 (optional): results figure with the physics row (about 10 seconds).**
 Redraws `docs/figures/ml_results.png` with the physics selector as the last
 row of the right panel (its `extended`-family regret, on the same links as
 the Stage 1b rows). It refuses a `--quick` or unfinished selector run.
@@ -922,6 +938,21 @@ Outputs:
 
 Quick-run numbers are not for analysis: one draw of three scenarios.
 
+**README figure (optional, about 5 seconds).** Draws
+`docs/figures/selection_cost.png`, the figure at the top of the README:
+the symbols each way of choosing uses before it chooses, against its mean
+regret, as the mean and range over P1–P4. It reads the run's
+`summary.json` only and refuses a `--quick` run or another tool's folder.
+It needs matplotlib (`python -m pip install -e ".[demo]"`).
+
+```powershell
+python examples\selection_cost_figure.py data\ml_equalizer\v2-stage3-fast
+```
+
+```bash
+python3 examples/selection_cost_figure.py data/ml_equalizer/v2-stage3-fast
+```
+
 ## 9. V2 Stage 5 ML gate: is there room for ML?
 
 The Stage 2 selector records A twice: at its lock and half a UI later (A/2).
@@ -938,6 +969,7 @@ before any run. The model is in the
 | Priors | From 64 new links outside the 80 (seed 9100), built at the start of every run |
 | Gate | Per profile, over the 80 validation scenarios: ML stays open if the `baud-rate` mean regret is at least 0.1 dB, or if one of its choices is invalid |
 | Also reported | `baud-rate-13200` (13,200 symbols), `a-only` (weak baseline), `four-setting` (Stage 2, with A/2); p95, each family, the gap to `four-setting`, the estimate errors |
+| Result (2027-01-01) | Every profile closed: P1 0.028, P2 0.047, P3 0.048, P4 0.083 dB, no invalid choice; `four-setting` matched Stage 2 in 320 of 320. Stop ML |
 
 | Result | Next step |
 |---|---|

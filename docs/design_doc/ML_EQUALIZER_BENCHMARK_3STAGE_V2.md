@@ -634,7 +634,7 @@ out), coarse-to-fine against the plan's quality bar, and the extended-minus-base
 changes. The sections and commands are in
 [ML_EQUALIZER_COMMANDS.md](ML_EQUALIZER_COMMANDS.md).
 
-`python examples/ml_results_figure.py` draws the README figure from the same
+`python examples/ml_results_figure.py` draws the figure in `docs/RESULTS.md` from the same
 analysis: the gate's headroom per profile and catalog, and the mean regret of
 the reference CTLE, the leave-one-out constant and loss table, and
 coarse-to-fine, all in the `extended` family. With `--selector`, it adds the
@@ -1168,9 +1168,33 @@ in four ways:
 
 ### Run time
 
-Not measured yet. A quick run's `task_seconds` (in `summary.json`) gives the
-estimate for the main run. Each worker first builds the catalog's noise
-model (about 2 minutes, once).
+On the 4-core, 8-thread laptop with 6 workers (2027-01-01):
+
+| Run | Tasks | Time | Per task (mean / median / max) |
+|---|---|---|---|
+| Probe | 24 links | 21 minutes | 301 / 218 / 703 s |
+| Gate | 80 scenarios | 67 minutes | 295 / 171 / 1,181 s |
+
+Each worker first builds the catalog's noise model (about 2 minutes, once).
+
+### Result (2027-01-01)
+
+**Every profile closed: stop ML** (plan §9.2, with the full table).
+
+| | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| `baud-rate` mean regret (dB) | 0.028 | 0.047 | 0.048 | 0.083 |
+| 95% interval | 0.018–0.038 | 0.033–0.061 | 0.033–0.062 | 0.059–0.108 |
+| Paired gap to `four-setting` | 0.004 | 0.010 | 0.013 | 0.023 |
+| `a-only` | 0.269 | 0.292 | 0.381 | 0.106 |
+
+- No choice had an invalid label; `four-setting` repeated the Stage 2 run
+  in 320 of 320 choices.
+- The joint fit's half-UI error (median, over A's cursor squared) is
+  1.0e-3 (MM) and 1.7e-3 (BB), against 1.7e-2 and 1.1e-2 for `a-only`; its
+  mean offset errors are within one lock step (0.005–0.015 UI).
+- The probe (24 links, oracle-scored) gave 0.025 / 0.039 / 0.028 / 0.052 dB
+  for `baud-rate`; the frozen settings were not changed.
 
 ## Out of scope
 
