@@ -4,8 +4,8 @@
 benchmark and the physics selector (Stage 2) are done, and the Stage 2 gate
 passed. The Stage 3 gate failed: a fast measurement checks the physics top 5
 well enough, but a fast search does not match the long search. The ML gate
-(Stage 5, on the existing labels) is next. This is a simulator study: no
-result here is a hardware claim.
+(Stage 5, on the existing labels) is fixed and built, and has not run yet.
+This is a simulator study: no result here is a hardware claim.
 
 | For | Read |
 |---|---|

@@ -4,8 +4,9 @@
 (Stages 1a and 1b) and the physics selector (Stage 2) are done: the Stage 2
 gate passed for all four receiver profiles. The Stage 3 gate failed: a fast
 measurement checks the physics top 5 well enough, but a fast search does not
-match the long search (section 8.5). The ML gate (Stage 5) is next.
-Everything here is a software simulation, not measured hardware.
+match the long search (section 8.5). The ML gate (Stage 5) is fixed and
+built, and has not run yet. Everything here is a software simulation, not
+measured hardware.
 
 ## 1. The problem
 
@@ -512,6 +513,12 @@ flowchart LR
 - **Gate first:** if baud-rate physics already has mean regret below 0.1 dB
   on validation, stop: no ML. Stage 2 measured half-UI physics (with A/2) at
   0.024–0.060 dB; baud-rate physics is measured in Stage 5.
+- **The gate's opponent** (plan §9.2; built, not run yet) is the strongest
+  baud-rate physics, not A alone. B and C see the band near Nyquist through
+  their known responses relative to A (H_B/H_A and H_C/H_A), so A's half-UI
+  samples are solved jointly from B's and C's pulses, with a prior from 64
+  links outside the validation set. If it closes every profile, the claim
+  above (no aliasing without A/2) is corrected.
 - **Success test (H_ML):** on held-out channel families, ML closes at least
   80% of the regret gap between baud-rate physics and half-UI physics, with
   the same number of measurements.

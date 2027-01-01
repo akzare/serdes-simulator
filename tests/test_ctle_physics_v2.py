@@ -92,6 +92,8 @@ def _synthetic_acquisition(pulses, levels, noise_std=0.0, seed=0, settings=SETTI
         {"noise_reference_ids": (physics.REFERENCE_A_ID,)},  # A cannot be its own noise reference
         {"noise_sources": ("input", "input")},  # repeated source
         {"noise_sources": ("thermal",)},  # unknown source
+        {"half_ui_reference": 1},  # the A/2 switch must be a bool
+        {"half_ui_reference": "no"},  # a string is not a bool
     ],
 )
 def test_settings_reject_bad_values(changes):
@@ -120,6 +122,22 @@ def test_reference_settings_order_and_phases():
         physics.REFERENCE_C_ID,
     ]
     assert [item.phase_steps for item in items] == [0, 32, 0, 0]
+
+
+def test_baud_rate_settings_leave_out_a_half():
+    # Without the half-UI reference, the rounds visit A, B and C only, and the cost counts three visits.
+    settings = physics.SelectorSettings(half_ui_reference=False)
+    items = physics.reference_settings(settings, 64)
+    assert [item.name for item in items] == ["A", "B", "C"]
+    assert [item.phase_steps for item in items] == [0, 0, 0]
+    assert physics.acquisition_symbols(settings) == 4 * 3 * (100 + 1000)
+    rows = physics.acquisition_rows(settings, CONFIG)
+    assert set(rows) == {"A", "B", "C"}
+    # The gate's equal split of about 17,600 symbols: 1,366 recorded per visit.
+    assert physics.acquisition_symbols(replace(settings, segment_symbols=1366)) == 17_592
+    # The default keeps A/2, as in Stage 2.
+    assert SETTINGS.half_ui_reference is True
+    assert physics.acquisition_symbols(SETTINGS) == 17_600
 
 
 def test_acquisition_rows_interleave_without_overlap():
@@ -403,6 +421,16 @@ def test_run_selector_rejects_mismatched_references(stressed_scenario):
         physics.run_selector(acquisition, model, RECEIVER_PROFILES["P1"], CONFIG, SETTINGS)
 
 
+def test_run_selector_needs_the_half_ui_record():
+    # The Stage 2 selector builds the T/2 pulse from A/2, so a baud-rate acquisition is refused.
+    settings = physics.SelectorSettings(half_ui_reference=False)
+    pulse = _toy_pulse()
+    acquisition = _synthetic_acquisition({"A": pulse, "B": pulse, "C": pulse}, LEVELS.astype(float), 0.01, settings=settings)
+    model = physics.build_catalog_model(SMALL_CATALOG, CONFIG, settings)
+    with pytest.raises(ValueError, match="A/2"):
+        physics.run_selector(acquisition, model, RECEIVER_PROFILES["P1"], CONFIG, settings)
+
+
 def test_operation_count_adds_up():
     # Every step counts positive operations; the total is the one-time part plus n times the per-candidate part.
     counts = physics.operation_count(625, RECEIVER_PROFILES["P3"], CONFIG, SETTINGS)
@@ -410,3 +438,6 @@ def test_operation_count_adds_up():
     per = sum(value for key, value in counts.items() if key.startswith("per_candidate_"))
     assert all(value > 0 for value in counts.values())
     assert counts["total"] == once + 625 * per
+    # Without A/2, one setting fewer is fitted.
+    baud_rate = physics.operation_count(625, RECEIVER_PROFILES["P3"], CONFIG, replace(SETTINGS, half_ui_reference=False))
+    assert baud_rate["once_pulse_fits"] < counts["once_pulse_fits"]

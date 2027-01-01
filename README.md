@@ -277,6 +277,7 @@ V2 moves in small stages. Each stage has a gate, fixed before it runs.
 | V2 Stage 1b | Does it still matter with more real-world effects? | Yes: 0.9 to 2.7 dB (the figure above) |
 | V2 Stage 2 | Can physics alone pick the setting from a short recording? | Yes: it loses 0.02 to 0.06 dB on average (gate: 0.1 dB), from 17,600 known symbols |
 | V2 Stage 3 | Can a short, fast measurement check the top picks as well as a long one? | For the top 5 picks, yes; for a whole search, no (test failed). Extra tries do not improve the physics pick |
+| V2 Stage 5 (ML gate) | Without the recording half a symbol later, can physics still pick the setting? If it can, ML has no room | Test fixed and built; not run yet |
 
 ## The plan for V2
 

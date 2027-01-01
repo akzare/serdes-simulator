@@ -15,7 +15,7 @@ Rules for every data command:
 - **New output folder.** A command stops at once if its output folder already
   exists. Choose a new name, or delete the old folder first.
 - **Results come at the end.** Files are written when the run finishes. An
-  interrupted run must be started again, except the Stage 2 and Stage 3
+  interrupted run must be started again, except the Stage 2, 3 and 5
   tools, which can resume (`--resume`, see [Long runs](#long-runs)).
 - **Runs of an hour or more:** read [Long runs](#long-runs) first.
 - **Quick runs** (`--quick`) only show that a command works. Do not analyze
@@ -57,6 +57,10 @@ flowchart LR
     S1B -->|labels| FAST["Stage 3 fast diagnostic<br/>v2-stage3-fast"]
     L2 -->|labels| FAST
     SEL -->|check against| FAST
+    PROBE["Stage 5 probe<br/>v2-baud-rate-probe"] -.->|first| GATE
+    S1B -->|labels| GATE["Stage 5 ML gate<br/>v2-stage5-ml-gate"]
+    L2 -->|labels| GATE
+    SEL -->|check against| GATE
 ```
 
 All folders are under `data/ml_equalizer/`.
@@ -69,6 +73,8 @@ All folders are under `data/ml_equalizer/`.
 | 2 | `ctle_v2_validation_labels` | Labels for two more scenario families | 3.7 h | Done; no invalid measurement (2026-12-31) |
 | 2 | `ctle_v2_selector` | Can physics pick the CTLE from a 17,600-symbol acquisition? | 40 min | Gate passed, all profiles: mean regret 0.024–0.060 dB (2026-12-31) |
 | 3 | `ctle_v2_fast_diagnostic` | Does a short measurement (about 10,000 symbols) choose as well as the full evaluator? | 67 min | Gate failed: top 5 passed (0.025–0.029 dB), the fast search did not (0.059–0.081 dB) (2027-01-01) |
+| 5 | `ctle_v2_baud_rate_probe` | On new links: does physics without A/2 choose as well? | 20–40 min (estimate) | Not run yet |
+| 5 | `ctle_v2_ml_gate` | Is there room for ML? Physics without A/2 against the labels | 40–80 min (estimate) | Not run yet |
 
 Times: Stages 1a and 1b on an 8-core machine; Stages 2 and 3 on a 4-core,
 8-thread laptop with 6 workers.
@@ -101,7 +107,7 @@ python -m pip install -e ".[dev,ml]"
 ### Long runs
 
 Runs of an hour or more: the Stage 1b diagnostic, the Stage 2 labels and
-selector, and the Stage 3 fast diagnostic.
+selector, the Stage 3 fast diagnostic and the Stage 5 ML gate.
 
 **The recipe that works.** On 2026-12-31 the Stage 2 labels (224 tasks,
 225 minutes) and the selector (128 scenarios, 40 minutes) both finished
@@ -113,7 +119,7 @@ without a stop or any data loss, on a 4-core, 8-thread laptop, like this:
 | 2 | Start the keep-awake script (below) in its own PowerShell window | Windows does not sleep while that window is open. It changes no settings |
 | 3 | In a second window, activate the venv and start the run in the foreground: `python -u ... --workers 6 \| Tee-Object` | `-u` writes every progress line at once. 6 workers were as fast as 7 on this laptop. `Tee-Object` keeps a copy of the log |
 | 4 | Leave that window alone; watch the log from a third window | A Ctrl+C in the run's window stops the run |
-| 5 | If the run stops or stalls, start the same command again with `--resume` | The Stage 2 and Stage 3 tools keep every finished task in `<output>.checkpoint/` |
+| 5 | If the run stops or stalls, start the same command again with `--resume` | The Stage 2, 3 and 5 tools keep every finished task in `<output>.checkpoint/` |
 
 ```mermaid
 flowchart TD
@@ -915,3 +921,133 @@ Outputs:
 | `manifest.json` | Versions, label runs, fast and label settings, symbol counts, calibration scenarios |
 
 Quick-run numbers are not for analysis: one draw of three scenarios.
+
+## 9. V2 Stage 5 ML gate: is there room for ML?
+
+The Stage 2 selector records A twice: at its lock and half a UI later (A/2).
+A receiver that samples once per UI has no A/2. This gate asks whether
+physics without A/2 still chooses well. If it does for every profile, there
+is no room for ML, and the ML track stops. Everything below was fixed in
+[plan §9.2](ML_EQUALIZER_V2_PLAN.md#92-stage-5-ml-gate-pre-registration-frozen-2027-01-01-before-any-stage-5-run)
+before any run. The model is in the
+[benchmark definition](ML_EQUALIZER_BENCHMARK_3STAGE_V2.md#stage-5-ml-gate-baud-rate-physics-v2-baud-rate-selector-v1).
+
+| Item | Value |
+|---|---|
+| Opponent | `baud-rate`: records A, B and C only (17,592 symbols); a joint fit completes A's pulse between the UI samples |
+| Priors | From 64 new links outside the 80 (seed 9100), built at the start of every run |
+| Gate | Per profile, over the 80 validation scenarios: ML stays open if the `baud-rate` mean regret is at least 0.1 dB, or if one of its choices is invalid |
+| Also reported | `baud-rate-13200` (13,200 symbols), `a-only` (weak baseline), `four-setting` (Stage 2, with A/2); p95, each family, the gap to `four-setting`, the estimate errors |
+
+| Result | Next step |
+|---|---|
+| Every profile closed | Stop ML: skip Stage 4's training set, go to the fallback (Stage 6) and the fresh holdout (Stage 7), and correct the claim that physics cannot see aliasing without A/2 |
+| A profile open | Name it and the causes, estimate the Stage 4 label time, and stop before making any data |
+
+**Step 1: check the code (a few minutes).**
+
+```powershell
+python -m pytest tests/test_ctle_physics_v2.py tests/test_ctle_physics_baud_v2.py tests/test_ctle_v2_ml_gate.py tests/test_ctle_v2_baud_rate_probe.py -q
+python -m serdes_sim.ctle_v2_ml_gate --help
+```
+
+```bash
+python3 -m pytest tests/test_ctle_physics_v2.py tests/test_ctle_physics_baud_v2.py tests/test_ctle_v2_ml_gate.py tests/test_ctle_v2_baud_rate_probe.py -q
+python3 -m serdes_sim.ctle_v2_ml_gate --help
+```
+
+**Step 2: the probe on 24 new links (20–40 minutes, estimate).** The plan
+allows it before the gate: it uses no validation scenario and no label. It
+scores the same four designs against the oracle. Its quick run (2 links,
+P1 and P4) checks the command and writes
+`data/ml_equalizer/v2-baud-rate-probe-quick`:
+
+```powershell
+python -m serdes_sim.ctle_v2_baud_rate_probe --quick --workers 2
+python -u -m serdes_sim.ctle_v2_baud_rate_probe --workers 6 --output data\ml_equalizer\v2-baud-rate-probe | Tee-Object -FilePath "$HOME\baud-rate-probe.log"
+```
+
+```bash
+python3 -m serdes_sim.ctle_v2_baud_rate_probe --quick --workers 2
+nohup python3 -u -m serdes_sim.ctle_v2_baud_rate_probe --workers 6 \
+  --output data/ml_equalizer/v2-baud-rate-probe > ~/baud-rate-probe.log 2>&1 &
+tail -f ~/baud-rate-probe.log
+```
+
+Leave out `--scales` for now: longer records are the later P4 step, which
+gets its own pre-registration after this gate. If the probe leads to a
+change of the frozen settings, the change is added to plan §9.2, dated,
+before Step 4.
+
+**Step 3: quick gate run (about 5 minutes).** The first scenario of each
+family, profiles P1 and P4, and a prior from 4 links. It writes
+`data/ml_equalizer/v2-stage5-ml-gate-quick`. Each worker first builds the
+catalog's noise model (about 2 minutes, once). Its `summary.json` has the
+time per scenario (`task_seconds`), which gives the estimate for Step 4.
+
+```powershell
+python -m serdes_sim.ctle_v2_ml_gate --quick --workers 2 `
+  --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels `
+  --check-selector data\ml_equalizer\v2-stage2-selector
+```
+
+```bash
+python3 -m serdes_sim.ctle_v2_ml_gate --quick --workers 2 \
+  --labels data/ml_equalizer/v2-stage1b-diagnostic data/ml_equalizer/v2-stage2-labels \
+  --check-selector data/ml_equalizer/v2-stage2-selector
+```
+
+**Step 4: the gate (40–80 minutes, estimate).** 80 tasks: one per validation
+scenario, each with all four profiles and all four designs. Follow
+[Long runs](#long-runs): keep the PC awake and run it in its own window.
+`--output` is required.
+
+```powershell
+python -u -m serdes_sim.ctle_v2_ml_gate --workers 6 --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels --check-selector data\ml_equalizer\v2-stage2-selector --output data\ml_equalizer\v2-stage5-ml-gate | Tee-Object -FilePath "$HOME\stage5-ml-gate.log"
+```
+
+```bash
+nohup python3 -u -m serdes_sim.ctle_v2_ml_gate --workers 6 \
+  --labels data/ml_equalizer/v2-stage1b-diagnostic data/ml_equalizer/v2-stage2-labels \
+  --check-selector data/ml_equalizer/v2-stage2-selector \
+  --output data/ml_equalizer/v2-stage5-ml-gate > ~/stage5-ml-gate.log 2>&1 &
+tail -f ~/stage5-ml-gate.log
+```
+
+After a stop, the same command with `--resume`, appending to the log:
+
+```powershell
+python -u -m serdes_sim.ctle_v2_ml_gate --workers 6 --resume --labels data\ml_equalizer\v2-stage1b-diagnostic data\ml_equalizer\v2-stage2-labels --check-selector data\ml_equalizer\v2-stage2-selector --output data\ml_equalizer\v2-stage5-ml-gate | Tee-Object -FilePath "$HOME\stage5-ml-gate.log" -Append
+```
+
+The finished scenarios are kept in
+`data/ml_equalizer/v2-stage5-ml-gate.checkpoint/`, which is deleted at the
+end.
+
+**Reading the log.** The first line is `building the prior from 64 links
+(seed 9100)`. Then comes one line per scenario, for example
+`[12/80] cont-05: baud-rate regret P1 0.000, P2 0.012, P3 0.000, P4 0.041 dB (9.3 min)`:
+the `baud-rate` design's regret in that scenario, per profile. The console
+ends with the gate per profile and the verdict. No line for 20 minutes is a
+stall (see [Long runs](#long-runs)).
+
+Options (both tools take `--profiles`, `--workers`, `--resume` and `--quick`):
+
+| Option | Effect |
+|---|---|
+| `--labels <folders>` | Gate: the label runs (the Stage 1b run and the Stage 2 labels) |
+| `--check-selector <folder>` | Gate: check that `four-setting` chooses as in the Stage 2 selector run (the result is in the report) |
+| `--links N`, `--seed S` | Probe: the number of links (24) and their root seed (7300); seeds of other families are refused |
+| `--scales 1,2,4` | Probe: also run every design with 2× and 4× longer records |
+
+Outputs:
+
+| File | Content |
+|---|---|
+| `report.md` | Gate: the gate and its decision, every design per profile and family, the estimates, the prior, the Stage 2 check. Probe: every design against the oracle. Read this first |
+| `choices.csv` (gate), `probe.csv` (probe) | One row per profile, scenario (or link) and design |
+| `prior.json` | The prior: spectra, scale, offsets and model errors per clock rule, and its link IDs |
+| `summary.json` | Every number in the report, plus the worker time per task |
+| `manifest.json` | Versions, inputs, the designs and their symbols, the prior's summary |
+
+Quick-run numbers are not for analysis.

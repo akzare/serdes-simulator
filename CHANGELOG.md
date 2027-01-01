@@ -44,8 +44,16 @@
 - The run (416 tasks) took 67 minutes with 6 workers, against an estimate of 2.5 hours.
 - `ctle_v2_fast_diagnostic`: the report's fast-check verdict now names its rule ("measured rule, the pre-registered verdict") and states the combined rule's result next to it (`combined_helps` in `summary.json`). Text only: no number changes.
 
-**ML equalizer V2, Stage 5 ML gate: pre-registration (2027-01-01)**
-- `docs/design_doc/ML_EQUALIZER_V2_PLAN.md` §9.2: the gate, frozen before any Stage 5 run. Opponent: baud-rate physics (A, B and C; no A/2) with a joint fit of A's half-UI samples from B's and C's pulses, priors from 64 new links outside the 80, 17,592 symbols (13,200 also reported), the 0.1 dB limit per profile, and the decision for each outcome.
+**ML equalizer V2, Stage 5 ML gate: baud-rate physics `v2-baud-rate-selector-v1`** (no benchmark change: the labels stay as they are)
+- `docs/design_doc/ML_EQUALIZER_V2_PLAN.md` §9.2: the gate, frozen before any Stage 5 run (2027-01-01). Opponent: baud-rate physics (A, B and C; no A/2) with a joint fit of A's half-UI samples from B's and C's pulses, priors from 64 new links outside the 80, 17,592 symbols (13,200 also reported), the 0.1 dB limit per profile, and the decision for each outcome.
+- `ctle_physics_v2`: `SelectorSettings.half_ui_reference`. The default (`True`) is the Stage 2 selector, bit for bit; `False` drops the A/2 record (13,200 symbols at the default lengths), and `run_selector` then refuses to run.
+- `ctle_physics_baud_v2`: baud-rate physics. A joint, regularized least-squares fit of A's half-UI samples from B's and C's pulses through the known responses H_B/H_A and H_C/H_A, with the two lock offsets searched on the lock grid under a narrow prior; the A-only baseline (the prior's conditional mean); the priors from the noise-free truth of 64 links outside the 80 (spectrum, scale, offsets and model error per clock rule); and the selector, which reuses every other Stage 2 step.
+- `ctle_v2_ml_gate`: the Stage 5 ML gate (`v2-stage5-ml-gate-v1`). It runs the four designs (`baud-rate`, `baud-rate-13200`, `a-only`, `four-setting`) on the 80 validation scenarios against the stored labels and reports the gate per profile, p95, each family, 95% intervals, the paired gap to `four-setting`, top-5 regret and, from the truth, the errors of the fitted offsets and of the half-UI samples. `--check-selector` compares `four-setting` with the Stage 2 run; `--resume` continues a stopped run.
+- `ctle_v2_baud_rate_probe` (`v2-baud-rate-probe-v1`): the gate's designs on new continuous links (seed 7300), scored against the oracle, with no labels. It refuses links whose seeds belong to the validation, calibration or prior links; `--scales` adds longer records for the later P4 step. It rewrites a rough probe by the user on the production code.
+
+**Documentation (Stage 5)**
+- `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 5 baud-rate physics, its priors, the designs, the gate, the diagnostic and the probe; Stage 5 commands in `ML_EQUALIZER_COMMANDS.md`.
+- README, `ML_EQUALIZER_PROPOSAL.md`, `ML_EQUALIZER_ALGORITHM_AND_MODEL.md` and `CLAUDE.md`: Stage 5 status (built, not run yet).
 
 **Documentation (Stage 3)**
 - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 3 fast evaluator, its symbol accounting and the diagnostic; Stage 3 commands in `ML_EQUALIZER_COMMANDS.md` (the long-run recipe, with `--resume`).

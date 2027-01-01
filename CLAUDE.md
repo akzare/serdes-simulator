@@ -33,6 +33,9 @@ and the design docs.
   | `ctle_v2_checkpoint.py` | Checkpoints of long runs: one file per finished task, `--resume` |
   | `ctle_fast_v2.py` | Stage 3 fast evaluator: 256 settle + 2,000 LS training + 8,000 measured symbols, a new seed per measurement, symbol accounting, fast search |
   | `ctle_v2_fast_diagnostic.py` | Stage 3 diagnostic and gate (plan §9.1): fast against full-repeat choices, fast-check study, calibration, `--resume` |
+  | `ctle_physics_baud_v2.py` | Stage 5 baud-rate physics (A, B, C; no A/2): joint fit of A's half-UI samples from B and C, priors from 64 links outside the 80, the selector |
+  | `ctle_v2_ml_gate.py` | Stage 5 ML gate (plan §9.2): four designs against the labels, `--check-selector`, `--resume` |
+  | `ctle_v2_baud_rate_probe.py` | Stage 5 probe: the gate's designs on new links (seed 7300), scored by the oracle; rewrites the user's rough probe |
 
 - Read these first, all in `docs/design_doc/`:
   - `ML_EQUALIZER_V2_PLAN.md`
@@ -241,7 +244,8 @@ figure (PR #8, squash 97eaf37), then Stage 2 with its runs and checkpoints
 (PR #9, squash 431620d).
 
 **Stage 3 done** on branch `v2-stage3-fast-evaluator` (pre-registration
-22868cc, code 0012c7a, results recorded after the run). The user's run
+22868cc, code 0012c7a, results 6be421c; on 2027-01-01 the remote branch was
+still at 0012c7a and not merged). The user's run
 (`data/ml_equalizer/v2-stage3-fast`, 416 tasks, 67 minutes) **failed the
 gate**, recorded as pre-registered; the evaluator is not changed:
 
@@ -260,8 +264,25 @@ gate**, recorded as pre-registered; the evaluator is not changed:
 - The user's wording rules: never single out one family's number chosen
   after seeing the data (the gate is per profile over all 80 scenarios).
 
-**Next: the Stage 5 ML gate** (plan §9.1, item 6), before Stage 4, on its
-own branch: baud-rate physics (A, B, C; no A/2) on the existing labels.
+**Stage 5 ML gate: pre-registered and built, not run** on branch
+`v2-stage5-ml-gate` (from the Stage 3 branch; pre-registration fadccea,
+plan §9.2). The user runs, in order (commands doc §9): the probe (24 links,
+seed 7300), the quick gate, then the gate (80 tasks).
+
+- Designs: `baud-rate` (decides, 17,592 symbols), `baud-rate-13200`,
+  `a-only` (weak baseline), `four-setting` (must match the Stage 2 run).
+- Prior: 64 links, seed 9100 (`prior-01`..`prior-64`, seeds 9101–9164).
+  On 16 links λ was 547 (mm) and 574 (bb); the user's rough probe used 1.
+- Probe-link finding (development, outside the 80): the joint fit's lock
+  offsets miss by 1–2 lock steps on some links, which makes its half-UI
+  error 5–10× that at the true offsets. The data term, not the offset
+  prior, prefers those offsets (by 13–119 cost units, against an
+  offset-prior term of 0.1–9), so a wider prior would not help. The probe
+  run measures what this costs in regret.
+- Any change to the frozen settings must come from probe links only and be
+  added to plan §9.2, dated, before the gate run.
+- The user's rough probe `src/serdes_sim/baud_rate_joint_probe.py` stays
+  untracked (it runs at import); never commit it.
 
 **Results so far** (mean oracle headroom over `ctle-S0-L2-M2-H2`):
 
