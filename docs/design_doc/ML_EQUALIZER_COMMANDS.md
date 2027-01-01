@@ -68,7 +68,7 @@ All folders are under `data/ml_equalizer/`.
 | 1b | `ctle_v2b_diagnostic` | Does it still matter with the new impairments? | 2–3 h | Gate passed, all profiles (2026-12-30) |
 | 2 | `ctle_v2_validation_labels` | Labels for two more scenario families | 3.7 h | Done; no invalid measurement (2026-12-31) |
 | 2 | `ctle_v2_selector` | Can physics pick the CTLE from a 17,600-symbol acquisition? | 40 min | Gate passed, all profiles: mean regret 0.024–0.060 dB (2026-12-31) |
-| 3 | `ctle_v2_fast_diagnostic` | Does a short measurement (about 10,000 symbols) choose as well as the full evaluator? | About 2.5 h (estimate) | Not run yet |
+| 3 | `ctle_v2_fast_diagnostic` | Does a short measurement (about 10,000 symbols) choose as well as the full evaluator? | 67 min | Gate failed: top 5 passed (0.025–0.029 dB), the fast search did not (0.059–0.081 dB) (2027-01-01) |
 
 Times: Stages 1a and 1b on an 8-core machine; Stages 2 and 3 on a 4-core,
 8-thread laptop with 6 workers.
@@ -858,7 +858,7 @@ python3 -m serdes_sim.ctle_v2_fast_diagnostic --quick --workers 2 \
   --check-selector data/ml_equalizer/v2-stage2-selector
 ```
 
-**Step 3: main run (about 2.5 hours, 2 to 3).** 416 tasks: 320 validation
+**Step 3: main run (67 minutes on the laptop; it had been estimated at 2.5 hours).** 416 tasks: 320 validation
 tasks (4 profiles × 80 scenarios, 4 draws each) and 96 short calibration
 tasks (4 profiles × 24 scenarios). Follow [Long runs](#long-runs): keep the
 PC awake and run it in its own window. `--output` is required.
@@ -887,11 +887,11 @@ which is deleted at the end.
 **Reading the log.** One line per task, for example
 `[37/416] P4 cont-05: added regret top5 0.012, search 0.000 dB (21.4 min)`:
 that scenario's mean added regret over its 4 draws, for both gated tasks.
-The first lines come after about 5 minutes (the noise model, then the first
-tasks). After that, a line comes every 30 seconds on average; hard P4
-scenarios take up to about 6 minutes each, so a gap of a few minutes is
-normal. No line for 20 minutes is a stall (see [Long runs](#long-runs)).
-The 96 calibration tasks come last and are fast.
+In the main run the first line came after 2.6 minutes (the noise model,
+then the first tasks). After that, a line came every 9 seconds on average
+and at most 48 seconds apart. No line for 20 minutes is a stall (see
+[Long runs](#long-runs)). The 96 calibration tasks come last and took the
+final 2 minutes.
 
 Options:
 

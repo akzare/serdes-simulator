@@ -384,6 +384,8 @@ def test_fast_checks_and_the_combined_choice(tmp_path, label_runs):
         assert entry["regret_db"]["mean"] == pytest.approx(0.0)
         assert entry["reduction_db"]["mean"] == pytest.approx(1.0) and entry["helps"] is True
     assert checks["one_check_is_as_good"] is False
+    # With weight 0 (below) the combined rule is the measured one, so the same counts help.
+    assert checks["combined_helps"] == ["2", "3", "5"]
     # Calibration: exact measurements (sigma 0), so all the weight goes to the measurement.
     weights = summary["profiles"]["P1"]["calibration"]
     assert weights["sigma_measurement_db"] == 0.0 and weights["prediction_weight"] == 0.0
@@ -565,7 +567,9 @@ def test_report_states_the_gate_and_the_notes(tmp_path, label_runs):
     report = (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
     assert "**Stage 3 gate: PASS.**" in report
     assert "Idealization: every clock lock uses the candidate's true pulse" in report
-    assert "More fast checks help" in report
+    # The verdict names its rule, and the combined rule's result stands next to it.
+    assert "- P1, measured rule (the pre-registered verdict): more fast checks help (see the table)." in report
+    assert "Combined rule: K = 2, 3, 5 help (mean reduction at most 1.000 dB)." in report
     # Symbol counts are printed with thousands separators.
     assert f"| {summary['profiles']['P1']['symbols']['fast_search']:,.0f} |" in report
 

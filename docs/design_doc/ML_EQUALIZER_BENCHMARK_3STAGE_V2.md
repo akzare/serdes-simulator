@@ -19,7 +19,9 @@ passed on 2026-12-31 ([result](#result-2026-12-31)).
 Stage 3 adds no benchmark profile either. Its fast evaluator measures one
 candidate the way a receiver could: briefly, and with new noise each time
 ([Stage 3](#stage-3-fast-evaluator-v2-fast-evaluator-v1)). Its settings and
-gate were fixed before any run (plan §9.1).
+gate were fixed before any run (plan §9.1). On 2027-01-01 the gate failed:
+the top-5 check passed, the fast search did not
+([result](#result-2027-01-01)).
 
 Stage 1a changes the receiver model of
 [benchmark V1](ML_EQUALIZER_BENCHMARK_3STAGE_V1.md) where the
@@ -952,8 +954,62 @@ without a choice (an invalid choice for the gate), so it cannot stop the run.
 Measured on a 4-core, 8-thread laptop: one fast measurement takes 63–114 ms
 and one full evaluation 120–490 ms. A draw of the hardest scenario
 (28 dB, high noise, crosstalk) takes 21 s for P1 and 56 s for P4. The quick
-run (10 tasks, 2 workers) took 2.5 minutes. The main run (416 tasks) is
-estimated at about 2.5 hours with 6 workers.
+run (10 tasks, 2 workers) took 2.5 minutes. The main run (416 tasks) took
+67 minutes with 6 workers; it had been estimated at 2.5 hours.
+
+### Result (2027-01-01)
+
+**The gate failed.** The `top5` task passed for every profile; the `search`
+task failed for every profile. No choice was invalid, and the physics top 1
+equals the Stage 2 choice in 320 of 320 cases.
+
+| Profile | `top5` added regret (95% interval) | `search` added regret (95% interval) |
+|---|---|---|
+| P1 | 0.029 (0.023–0.035) | 0.069 (0.058–0.080) |
+| P2 | 0.025 (0.020–0.030) | 0.071 (0.059–0.082) |
+| P3 | 0.026 (0.021–0.032) | 0.081 (0.072–0.089) |
+| P4 | 0.029 (0.023–0.035) | 0.059 (0.042–0.075) |
+
+Mean regret of each way of choosing, over the 80 scenarios (dB):
+
+| Profile | Physics top 1 | Fast search | Long search (full repeat) |
+|---|---|---|---|
+| P1 | 0.024 | 0.120 | 0.050 |
+| P2 | 0.037 | 0.084 | 0.014 |
+| P3 | 0.035 | 0.085 | 0.005 |
+| P4 | 0.060 | 0.189 | 0.130 |
+| Symbols before the choice | 17,600 | 1.14–1.18 million | 10.7–11.4 million |
+
+- **Why the search fails.** One fast try is noisy: the spread of its error
+  near the best candidates is 0.12–0.14 dB (the median over scenarios), and
+  0.20–0.28 dB in `stress-drift`, where a short window sees only part of the
+  drifting aggressor's cycle. Plan §3.5 expected 0.085 dB. The search keeps
+  the best of about 114 such tries among near-ties, and that pick costs
+  0.06–0.07 dB (the full repeat: at most 0.004 dB). Its noisy coarse step
+  also starts from another coarse point in 56–72% of the searches (full
+  repeat: 4–13%).
+- **The winner looks too good.** Its own fast score is 0.14–0.20 dB (`top5`)
+  and 0.19–0.28 dB (`search`) above its label, so it is never reported as the
+  achieved SNR.
+- **Consistency on the 81 coarse points:** Spearman 0.94–0.99 fast against
+  0.997–0.999 for the full repeat; top-5 overlap 2.6–3.6 against 4.6–4.8.
+- **Fast checks do not improve the physics choice; K = 1 is recommended.**
+  Within a scenario, the prediction's error (0.024–0.039 dB, calibration) is
+  2.8–5.5 times smaller than one fast try's (0.11–0.13 dB), so the combined rule
+  puts 0.89–0.97 of its weight on the prediction. With the measured rule,
+  more checks make the choice slightly worse for P1–P3 (by 0.007–0.014 dB at
+  K = 5) and leave P4 unchanged. The combined rule helps only P4, by
+  0.006–0.008 dB. One fast try still verifies the chosen link.
+- **NLMS (P4 sensitivity):** its fast scores are 1.7 dB below the labels
+  (not converged after 2,000 symbols), and its `top5` regret is 0.093 dB
+  against 0.060 dB with LS. LS stays the fast trainer; this closes the open
+  P4 trainer item.
+- **Cost:** the fast search spends 65–67 times the physics acquisition (about
+  41 times with one fast check); the long search 605–649 times.
+
+What this means: a short measurement is good enough to check the physics
+top 5, but a fast search is not a stand-in for the long search. It stays the
+measured, realistic baseline.
 
 ## Out of scope
 

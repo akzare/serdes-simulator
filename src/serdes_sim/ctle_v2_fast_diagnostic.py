@@ -809,9 +809,17 @@ def _checks_summary(rows: Sequence[dict], acquisition: int) -> dict[str, object]
                 "symbols": int(mine[0]["symbols"]),
             }
         result["checks"][str(count)] = per_rule
-    # "K = 1 is as good" when no larger K helps under the measured rule.
+    # "K = 1 is as good" when no larger K helps under the measured rule (the pre-registered verdict).
     larger = [result["checks"][str(count)].get(RULE_MEASURED, {}) for count in CHECK_COUNTS if count > 1]
     result["one_check_is_as_good"] = not any(entry.get("helps", False) for entry in larger)
+    # The counts K whose combined rule helps, reported next to that verdict;
+    # None when there is no combined rule (no calibration weight).
+    if any(RULE_COMBINED in result["checks"][str(count)] for count in CHECK_COUNTS):
+        result["combined_helps"] = [
+            str(count) for count in CHECK_COUNTS if result["checks"][str(count)].get(RULE_COMBINED, {}).get("helps", False)
+        ]
+    else:
+        result["combined_helps"] = None
     return result
 
 
@@ -1037,8 +1045,22 @@ def render_report(summary: dict, manifest: dict) -> str:
                 )
     lines.append("")
     for profile, entry in summary["profiles"].items():
-        verdict = "K = 1 is as good: more fast checks do not help." if entry["checks"]["one_check_is_as_good"] else "More fast checks help (see the table)."
-        lines.append(f"- {profile}: {verdict}")
+        checks = entry["checks"]
+        # The pre-registered verdict (plan section 9.1, item 2) is about the measured rule.
+        if checks["one_check_is_as_good"]:
+            measured = "K = 1 is as good; more fast checks do not help"
+        else:
+            measured = "more fast checks help (see the table)"
+        text = f"- {profile}, measured rule (the pre-registered verdict): {measured}."
+        # The combined rule too, so this line never hides a "yes" of the table above.
+        helping = checks.get("combined_helps")
+        if helping:
+            # The largest mean reduction among the K that help (dB).
+            largest = max(checks["checks"][count][RULE_COMBINED]["reduction_db"]["mean"] for count in helping)
+            text += f" Combined rule: K = {', '.join(helping)} help (mean reduction at most {fmt(largest, 3)} dB)."
+        elif helping is not None:
+            text += " Combined rule: no K helps."
+        lines.append(text)
     lines.append("")
 
     # The calibration of the combined choice.

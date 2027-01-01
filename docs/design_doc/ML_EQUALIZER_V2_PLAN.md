@@ -2,7 +2,7 @@
 
 Dec 29, 2026 · revision 3 (after review and reference study) · simulator-only;
 no hardware claim. Dec 31, 2026: Stage 3 pre-registration and roadmap change
-added (§9, §9.1).
+added (§9, §9.1). Jan 1, 2027: Stage 3 result recorded (§9.1).
 
 Revision 3 keeps the review response of revision 2 and adds what the reference
 documents in this folder change (§3.6–3.7, §5, §7). The code audit is in
@@ -420,7 +420,7 @@ sufficient", and it is published as such.
 | 1a | v2 evaluator profile (§5.1), first part: shelf stage, AFE, P1–P4 profiles with the P4 DFE, NEXT/FEXT through the CTLE, σ_post, MM and BB clock proxies, CMIS LTP, audit fixes. Diagnostic for P1–P4 with 125 and 625 candidates ([benchmark V2](ML_EQUALIZER_BENCHMARK_3STAGE_V2.md)) | At least one profile shows CTLE choice matters (oracle headroom over the reference ≥ 0.5 dB mean, 625 candidates); §3.7 predicts P1 and P4 pass. Otherwise stop |
 | 1b | Rest of §5.1: fractional reflections and notches, TX presets and RLM, σ_HF, TX noise, aggressor frequency offset, jitter, PVT | Stage 1a diagnostic rerun on the extended profile; the gate still holds |
 | 2 | Physics selector V2.0 (§5.2–5.3), including the tail model, against real labels | Mean top-1 regret ≤ 0.1 dB on validation families; split conditioning reported |
-| 3 | Fast evaluator with independent streams; fast-versus-full consistency: rank ρ, top-K overlap, full-evaluator regret of the fast choice, flip rate, all compared with full-versus-full repeats. Pre-registration: §9.1 | Fast evaluation adds ≤ 0.05 dB mean regret, for both tasks of §9.1 |
+| 3 | Fast evaluator with independent streams; fast-versus-full consistency: rank ρ, top-K overlap, full-evaluator regret of the fast choice, flip rate, all compared with full-versus-full repeats. Pre-registration: §9.1 | Fast evaluation adds ≤ 0.05 dB mean regret, for both tasks of §9.1. **Failed (2027-01-01):** top 5 passed, the fast search did not |
 | 5 (gate only) | **ML headroom gate, run right after Stage 3** (§9.1, item 6): baud-rate physics (A, B, C, no A/2) on the existing labels | Baud-rate physics mean regret ≥ 0.1 dB on validation for a profile, otherwise stop ML for it |
 | 4 | Dataset v2: stress matrix (§7). Only for the profiles the gate left open | Manifest, leakage checks, factor-correlation report |
 | 5 | V2.1: one residual MLP, for those profiles | Exit: H_ML met on validation |
@@ -527,6 +527,22 @@ before Stage 4:
 | Coarse-to-fine | The Stage 1b search: 81 coarse points, then every neighbor within one code of the best |
 | Consistency (§9, Stage 3 row) | On the 81 coarse points of every search: rank ρ and top-5 overlap against the labels. Flip rate: how often a choice differs from the labels' choice for the same task. Each for fast and for the full repeat |
 | Validation | The 80 scenarios of Stage 2 (24 extended, 32 continuous, 24 stress-drift), P1 to P4 |
+
+**Result (2027-01-01), recorded as pre-registered.** The gate failed; the
+evaluator is not changed.
+
+| Task | Mean added regret, P1 to P4 (limit 0.05 dB) | Verdict |
+|---|---|---|
+| (a) top 5 | 0.025–0.029 dB | Pass for every profile |
+| (b) coarse-to-fine | 0.059–0.081 dB | Fail for every profile |
+
+- Top 5 passes its limit, but fast checks do not improve the choice. For P1
+  to P3 they make it slightly worse. K = 1 is recommended: the physics pick,
+  verified by one fast try.
+- The fast search (about 1.15 million symbols) is the measured baseline of
+  the cost bar (§8, item 2). Physics uses about 65 times fewer symbols before
+  the choice, about 41 times fewer including one fast check.
+- Details: [benchmark V2, Stage 3 result](ML_EQUALIZER_BENCHMARK_3STAGE_V2.md#result-2027-01-01).
 
 ## 10. Deferred
 
