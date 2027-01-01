@@ -20,6 +20,24 @@
 - `examples/ml_results_figure.py`: draws the README's Stage 1b results figure (`docs/figures/ml_stage1b_results.png`) from a finished run, through `ctle_v2b_analysis`: the gate's headroom per profile and catalog, and the mean regret of four ways of choosing the CTLE against the V2 target. Tested in `tests/test_ml_results_figure.py`.
 - `ctle_v2b_diagnostic`: corrected description of the `refl-echo` stress variant (the echo is inside the FFE span of P2 and P3). Text only: it appears in the manifest and the report, never in a seed or a score.
 
+**ML equalizer V2, Stage 2: physics selector `v2-physics-selector-v1`** (no benchmark change: the Stage 1b profile and its labels stay as they are)
+- `ctle_physics_v2`: the physics selector. A simulated reference acquisition (PRBS13 at four settings, A, A/2, B and C, in four interleaved rounds of 100 settle plus 1,000 recorded symbols: 17,600 symbols, with its own random streams), a least-squares pulse fit with an exponential tail, an RLM estimate, the T/2 pulse of A moved to every candidate by the nominal response ratio, each candidate's lock by the evaluator's rule, a non-negative noise split over five sources, and a closed-form figure of merit (Wiener FFE, ideal-feedback DFE). Also the oracle (the same figure of merit on the true pulses and noise) and an operation count.
+- `ctle_v2_validation_labels`: Stage 2 validation labels with the Stage 1b benchmark, in the Stage 1b file layout: 32 `continuous` scenarios (Latin hypercube over nine factors) and 24 `stress-drift` scenarios (the Stage 1b stress variants with drifting aggressors).
+- `ctle_v2_selector`: the Stage 2 diagnostic and gate. It rebuilds every labeled scenario and checks it against its manifest, runs the four-setting and three-setting designs and the oracle, and reports regret, top-5 regret, rank correlation, bias, lock error, noise-split conditioning and RLM error, next to the reference CTLE, coarse-to-fine (replayed on the labels) and a leave-one-out loss table. The gate: mean regret at most 0.1 dB per profile on the `extended`, `continuous` and `stress-drift` families, with no invalid choice.
+- `examples/ml_results_figure.py`: `--selector <selector run>` adds the physics selector as the last row of the right panel (its `extended`-family regret, on the same scenarios as the Stage 1b rows); the right panel is now titled "Ways to choose the CTLE", and the figure moved to `docs/figures/ml_results.png`.
+- `ctle_v2_checkpoint`: checkpoints for long runs. `ctle_v2_validation_labels` and `ctle_v2_selector` keep each finished task in `<output>.checkpoint/` and continue a stopped run with `--resume`; a checkpoint of other settings or versions is refused, and a resumed run writes the same files as an uninterrupted one.
+
+**Stage 2 results (2026-12-31)**
+- The gate passed for every profile: the four-setting design's mean regret on the 80 validation scenarios is P1 0.024, P2 0.037, P3 0.035 and P4 0.060 dB, with no invalid choice. Coarse-to-fine, replayed on the labels: 0.050, 0.012, 0.004 and 0.124 dB, from about 11 million symbols against 17,600.
+- The oracle's mean regret is below 0.003 dB; the remaining error comes from the noise split. Without setting C the regret grows 1.4–2×.
+- The labels run (224 tasks, 225 minutes) and the selector run (128 scenarios, 40 minutes) finished without a stop, with the recipe now in the commands document.
+
+**Documentation (Stage 2)**
+- `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 2 selector, its design choices, the validation labels, the diagnostic and its cost; Stage 2 commands in `ML_EQUALIZER_COMMANDS.md`.
+- `ML_EQUALIZER_COMMANDS.md`: a "Long runs" section with the recipe that worked (keep the PC awake, a foreground run in its own window with `python -u`, `--workers 6` and `Tee-Object`, `--resume` after a stop, how to tell a stall) and what went wrong before it; measured run times; the stage table with the Stage 2 results.
+- README: the Stage 2 results (the headline, the figure's physics row, a Stage 2 section with the 80-scenario table, the findings and the limits), the updated plan and the new modules.
+- `ML_EQUALIZER_ALGORITHM_AND_MODEL.md` (now tracked): the algorithm as built (the four-setting interleaved acquisition, the seven selector steps, the cost), the roadmap and the Stage 2 results (section 8.4). `ML_EQUALIZER_PROPOSAL.md` (revision 3) and `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: Stage 2 status and result.
+
 **Documentation (Stage 1b)**
 - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 1b profile and diagnostic; Stage 1b commands in `ML_EQUALIZER_COMMANDS.md`.
 - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 1b analysis, and the corrected `refl-echo` description.

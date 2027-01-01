@@ -1,30 +1,36 @@
-"""Stage 1b results figure for the README: does the CTLE choice matter, and what must a selector beat?
+"""ML results figure for the README: does the CTLE choice matter, and how well do the ways of choosing it do?
 
-The figure has two panels, both drawn from a finished Stage 1b run:
+The figure has two panels:
 
-* left, "The CTLE choice matters": for each receiver profile, the mean eye-SNR
-  gain of the best CTLE setting over the fixed reference setting, for the
-  three nested catalogs (125, 625 and 1,715 settings). The dashed line is the
-  Stage 1b gate (0.5 dB);
-* right, "The bar to beat": the mean regret (the eye SNR lost against the best
-  setting) of four ways to choose the CTLE, from the fixed reference setting to
-  coarse-to-fine search. The dashed line is the V2 target (0.05 dB).
+* left, "The CTLE choice matters" (from a finished Stage 1b run): for each
+  receiver profile, the mean eye-SNR gain of the best CTLE setting over the
+  fixed reference setting, for the three nested catalogs (125, 625 and 1,715
+  settings). The dashed line is the Stage 1b gate (0.5 dB);
+* right, "Ways to choose the CTLE": the mean regret (the eye SNR lost against
+  the best setting) of four ways to choose the CTLE from the Stage 1b run, from
+  the fixed reference setting to coarse-to-fine search, and, with --selector,
+  the Stage 2 physics selector on the same links. The dashed line is the V2
+  target (0.05 dB).
 
-Both panels use the gate family of Stage 1b (the extended family). The numbers
-come from serdes_sim.ctle_v2b_analysis, so they match its analysis.md; nothing
-is measured again. Eye SNR is the minimum over the three PAM4 eyes, in dB.
+Both panels use the gate family of Stage 1b (the extended family). The Stage
+1b numbers come from serdes_sim.ctle_v2b_analysis, so they match its
+analysis.md; the physics row comes from the selector run's summary.json.
+Nothing is measured again. Eye SNR is the minimum over the three PAM4 eyes, in
+dB.
 
 Usage, from the repository root:
 
-    python examples/ml_results_figure.py data/ml_equalizer/v2-stage1b-diagnostic
+    python examples/ml_results_figure.py data/ml_equalizer/v2-stage1b-diagnostic \
+        --selector data/ml_equalizer/v2-stage2-selector
 
-For a run split by profile, give every directory. The figure goes to
-docs/figures/ml_stage1b_results.png (or to --output) and replaces an older one.
+For a Stage 1b run split by profile, give every directory. The figure goes to
+docs/figures/ml_results.png (or to --output) and replaces an older one.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,11 +46,12 @@ from matplotlib.patches import Patch, PathPatch
 from matplotlib.path import Path as DrawingPath
 from matplotlib.ticker import MaxNLocator
 
+from serdes_sim import ctle_v2_selector as selector_diagnostic
 from serdes_sim import ctle_v2b_analysis as analysis
 from serdes_sim.ctle_benchmark_v2 import RECEIVER_PROFILES
 
 # Where the README expects the figure.
-DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "docs" / "figures" / "ml_stage1b_results.png"
+DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "docs" / "figures" / "ml_results.png"
 
 # ------------------------------------------------------------------ size
 # The layout is designed in px, with 1 px = 0.01 inch: the figure is 900 x 440 px.
@@ -128,6 +135,8 @@ FIXED_METHODS = (
     ("loo_loss_table", "One CTLE per loss level", "1 measurement, loss known"),
 )
 SEARCH_LABEL = "Coarse-to-fine search"
+# The Stage 2 physics selector's row (drawn last, only with --selector).
+SELECTOR_LABEL = "Physics selector (Stage 2)"
 # The cost half of the V2 pass bar (plan, section 8), written under the target.
 TARGET_COST_TEXT = "with ≥ 5× fewer symbols than search"
 
@@ -293,8 +302,64 @@ def _method_row(label: str, detail: str, means: Sequence[float | None]) -> Metho
     return MethodRegret(label, detail, mean, min(means), max(means))
 
 
-def collect_figure_data(result: dict) -> FigureData:
-    """Take the numbers the figure shows from a Stage 1b analysis (the dict ctle_v2b_analysis.analyze returns)."""
+def load_selector_run(path: str | Path) -> dict:
+    """Read a finished Stage 2 selector run: {"manifest": ..., "summary": ...} from its two JSON files."""
+    path = Path(path)
+    run = {}
+    for name in ("manifest", "summary"):
+        file = path / f"{name}.json"
+        # Both files are written at the end of a run, so a missing one means an unfinished or wrong folder.
+        if not file.exists():
+            raise ValueError(f"{path} has no {file.name}; give a finished ctle_v2_selector output folder")
+        run[name] = json.loads(file.read_text(encoding="utf-8"))
+    return run
+
+
+def selector_row(selector_run: dict, profiles: Sequence[str], family: str, scenarios: int) -> MethodRegret:
+    """The physics selector's right-panel row: its gate design's mean regret per profile in one family.
+
+    Arguments:
+        selector_run: a finished selector run, as load_selector_run returns it.
+        profiles: the figure's receiver profiles, in order.
+        family: the Stage 1b family the figure shows (the gate family, "extended").
+        scenarios: the number of scenarios per profile in that family, which the
+            selector run must match (the same links as the other rows).
+
+    Raises ValueError for a quick run, another tool's output, or a profile or
+    family the selector run lacks.
+    """
+    manifest = selector_run["manifest"]
+    summary = selector_run["summary"]
+    # Only the Stage 2 diagnostic writes these files, and a quick run is not a result.
+    if manifest.get("diagnostic_version") != selector_diagnostic.DIAGNOSTIC_VERSION:
+        raise ValueError(f"not a Stage 2 selector run (diagnostic {manifest.get('diagnostic_version')!r})")
+    if manifest.get("quick"):
+        raise ValueError("this is a --quick selector run; give a full one")
+    # The design the gate judged (the four-setting acquisition) and how many symbols it records.
+    design = manifest["gate"]["design"]
+    symbols = manifest["acquisition_symbols"][design]
+    means = []
+    for name in profiles:
+        # The selector run's results for this profile, design and family.
+        group = summary.get("profiles", {}).get(name, {}).get(design, {}).get(family)
+        if group is None:
+            raise ValueError(f"the selector run has no {family} results for profile {name}")
+        # The same links as the Stage 1b rows: the same number of scenarios.
+        if group["scenarios"] != scenarios:
+            raise ValueError(f"the selector run has {group['scenarios']} {family} scenarios for {name}, the figure {scenarios}")
+        means.append(group["regret_db"]["mean"])
+    # The receiver records the acquisition, then trains once on the chosen setting.
+    row = _method_row(SELECTOR_LABEL, f"{symbols:,} symbols + 1 measurement", means)
+    if row is None:
+        raise ValueError("the selector run has no mean regret for every profile")
+    return row
+
+
+def collect_figure_data(result: dict, selector_run: dict | None = None) -> FigureData:
+    """Take the numbers the figure shows from a Stage 1b analysis (the dict ctle_v2b_analysis.analyze returns).
+
+    With selector_run (see load_selector_run), the physics selector is added as the last row.
+    """
     run = result["run"]
     # The gate family and threshold, as the run's manifest declared them.
     family = run["gate"]["gate_family"]
@@ -338,6 +403,9 @@ def collect_figure_data(result: dict) -> FigureData:
         skipped.append(SEARCH_LABEL)
     else:
         methods.append(row)
+    # The Stage 2 physics selector, on the same links, last.
+    if selector_run is not None:
+        methods.append(selector_row(selector_run, profiles, family, run["family_sizes"][family]))
 
     return FigureData(
         profiles=profiles,
@@ -564,7 +632,7 @@ def _draw_headroom(figure, data: FigureData) -> None:
 
 def _draw_regrets(figure, data: FigureData) -> None:
     """Right panel: each method's mean regret (dot) and its range over the profiles (line), with the V2 target."""
-    _text(figure, REGRET_LEFT_PX, TITLE_TOP_PX, "The bar to beat", TITLE_FONT_PX, weight="bold")
+    _text(figure, REGRET_LEFT_PX, TITLE_TOP_PX, "Ways to choose the CTLE", TITLE_FONT_PX, weight="bold")
     _text(figure, REGRET_LEFT_PX, SUBTITLE_TOPS_PX[0], "Eye SNR lost against the best CTLE, dB (lower is better)", TEXT_FONT_PX, INK_SECONDARY)
     _text(figure, REGRET_LEFT_PX, SUBTITLE_TOPS_PX[1], "Dot: mean over the receivers. Line: their range.", TEXT_FONT_PX, INK_SECONDARY)
     rows = len(data.methods)
@@ -677,8 +745,8 @@ def draw_figure(data: FigureData, path: str | Path) -> Path:
 
 # ------------------------------------------------------------------ command line
 def main(argv: Sequence[str] | None = None) -> int:
-    """Command-line entry point: analyze a Stage 1b run and draw its results figure."""
-    parser = argparse.ArgumentParser(description="Draw the Stage 1b results figure of the README from a finished Stage 1b run.")
+    """Command-line entry point: analyze a Stage 1b run (and read a Stage 2 selector run) and draw the results figure."""
+    parser = argparse.ArgumentParser(description="Draw the ML results figure of the README from a finished Stage 1b run.")
     parser.add_argument(
         "runs",
         type=Path,
@@ -689,7 +757,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--output",
         type=Path,
         default=DEFAULT_OUTPUT,
-        help="PNG file to write (default: docs/figures/ml_stage1b_results.png); an older file is replaced",
+        help="PNG file to write (default: docs/figures/ml_results.png); an older file is replaced",
+    )
+    parser.add_argument(
+        "--selector",
+        type=Path,
+        default=None,
+        help="a finished Stage 2 selector run (ctle_v2_selector output folder): adds the physics selector's row",
     )
     args = parser.parse_args(argv)
 
@@ -698,7 +772,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     # A --quick run has too few scenarios to stand for the results.
     if result["run"]["quick"]:
         parser.error("this is a --quick run; draw the figure from a full Stage 1b run")
-    data = collect_figure_data(result)
+    # Take the numbers, with the selector run if one is given. A wrong folder (unfinished,
+    # quick, other links) or missing numbers stop with a usage error before anything is drawn.
+    try:
+        selector_run = None if args.selector is None else load_selector_run(args.selector)
+        data = collect_figure_data(result, selector_run)
+    except ValueError as error:
+        parser.error(str(error))
     draw_figure(data, args.output)
     # Say what was left out, if anything, then where the figure went.
     for label in data.skipped:

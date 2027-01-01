@@ -27,6 +27,10 @@ and the design docs.
   | `ctle_v2_range_probe.py` | Catalog-range probe: do the stages need more peaking? |
   | `ctle_v2b_diagnostic.py` | Stage 1b diagnostic and gate (three scenario families, 1,715 candidates) |
   | `ctle_v2b_analysis.py` | Reusable analysis of a Stage 1b run (one folder or a run split by profile) |
+  | `ctle_physics_v2.py` | Stage 2 physics selector: reference acquisition (A, A/2, B, C), pulse and noise fits, figure of merit, oracle |
+  | `ctle_v2_validation_labels.py` | Stage 2 labels: `continuous` (Latin hypercube) and `stress-drift` families, Stage 1b layout |
+  | `ctle_v2_selector.py` | Stage 2 diagnostic and gate: the selector against the labels |
+  | `ctle_v2_checkpoint.py` | Checkpoints of long runs: one file per finished task, `--resume` |
 
 - Read these first, all in `docs/design_doc/`:
   - `ML_EQUALIZER_V2_PLAN.md`
@@ -40,9 +44,11 @@ and the design docs.
   link-training engineers, and it must stay clear to a newcomer: simple
   English, and every term (P1–P4, eye SNR, regret, ...) defined before it is
   used. It names no companies and claims nothing beyond the measured
-  simulation results. Its top figure is drawn by
-  `examples/ml_results_figure.py` from the Stage 1b run (tested in
-  `tests/test_ml_results_figure.py`).
+  simulation results. Its top figure (`docs/figures/ml_results.png`) is drawn
+  by `examples/ml_results_figure.py` from the Stage 1b run plus, with
+  `--selector`, the Stage 2 selector run (tested in
+  `tests/test_ml_results_figure.py`). Drawing it measures nothing, so Claude
+  may run it.
 
 ## Working rules from the user
 
@@ -133,13 +139,65 @@ and the design docs.
 - Claude edits on Windows (PowerShell). The user runs long jobs in WSL with its
   own `.venv` (`python3 -m ...`); see "Environment setup" in
   `ML_EQUALIZER_COMMANDS.md`.
-- Full suite: `python -m pytest -q`. It takes 6–7 minutes; on 2026-12-30
-  (with the Stage 1b analysis) the result was 423 passed, 1 skipped.
+- Full suite: `python -m pytest -q`. It takes 7–8 minutes; on 2026-12-31
+  (with the Stage 2 modules, checkpoints and figure) the result was 541 passed,
+  1 skipped.
 - Windows quirks:
   - run scripts that print non-ASCII text with `python -X utf8`;
   - `pandas` is not installed;
   - git's LF-to-CRLF warnings are harmless.
 - Keep scratch scripts and outputs outside the repository.
+
+## Long data runs: lessons from a lost night (2026-12-30/31)
+
+**What happened.** The user started the Stage 2 label run (224 tasks,
+about 4 hours) from Windows PowerShell, with `Start-Process -NoNewWindow`.
+The run was lost twice:
+
+1. The laptop slept from about 11:24 PM to 5:29 AM (Windows power log,
+   Kernel-Power events 42, 506 and 507). After it woke, all 7 workers used
+   CPU, but no task finished for about 2 hours. The run was restarted.
+2. The second run stopped at 214 of 224: 4 workers idle and 3 busy while
+   10 tasks were left. Then a Ctrl+C reached it through the shared console.
+   The outputs are written only at the end, so all of it was lost.
+
+**What was changed.** Both Stage 2 tools now keep each finished task in
+`<output>.checkpoint/` and take `--resume` (`ctle_v2_checkpoint.py`).
+`ML_EQUALIZER_COMMANDS.md` has a "Long runs" section.
+
+**What then worked (2026-12-31).** The labels (224 tasks, 225 minutes) and
+the selector (128 scenarios, 40 minutes) both finished without a stop or any
+data loss. The recipe, now "Long runs" in the commands doc:
+
+1. the keep-awake script in its own PowerShell window;
+2. the run in the foreground of a second window, with the venv active:
+   `python -u -m ... --workers 6 --output ... | Tee-Object -FilePath "$HOME\<name>.log"`;
+3. no keys pressed in that window; the log watched from a third one.
+
+**Rules for the next long command you hand the user:**
+
+- **Give that PowerShell recipe** (the user runs from PowerShell). WSL with
+  `nohup python3 -u ...` is the alternative. Never `Start-Process
+  -NoNewWindow`, and never bash syntax (`nohup`, `&`, `tail`) for PowerShell.
+- **Tell the user to keep the PC awake** (the script in "Long runs").
+- **Any new tool that runs an hour or more must checkpoint.** Reuse
+  `ctle_v2_checkpoint.Checkpoint` and give it a `--resume` flag.
+- **Give time estimates measured on the user's laptop.** It has 4 cores and
+  8 threads (i7-8550U) and 16 GB of RAM, and VS Code uses about 5 GB of
+  that. The Stage 2 label tasks took about 6 minutes per task and worker
+  with 6 workers (7 workers were no faster); the first estimate of
+  1.5–2.5 hours was about half the real time.
+- **When the user says "it's stuck", check the facts first** (read-only,
+  PowerShell):
+  - the log's last write time;
+  - each worker's CPU over 10 seconds (`Get-Process python`);
+  - sleep events (`Get-WinEvent`, System log, IDs 42, 107, 506 and 507);
+  - the free memory.
+
+  Workers busy with no new log line for 15 minutes or more, or idle workers
+  while tasks remain, means a stall: tell the user to stop the run and
+  resume it. Python flushes its log at exit, so a stopped run's log is
+  complete; a missing line is not just buffering.
 
 ## Git and pull requests
 
@@ -165,13 +223,20 @@ and the design docs.
 - **Never commit:**
   - `data/`;
   - the third-party PDFs in `docs/design_doc/`;
-  - the user's own untracked notes there: `ML_EQUALIZER_ALGORITHM_AND_MODEL.md`,
-    `ML_EQUALIZER_PHASES.md` and `ML-CTLE-selection-expert-opinion-and-next-steps.md`.
+  - the user's own untracked notes there: `ML_EQUALIZER_PHASES.md` and
+    `ML-CTLE-selection-expert-opinion-and-next-steps.md`.
+    (`ML_EQUALIZER_ALGORITHM_AND_MODEL.md` is tracked since Stage 2, at the
+    user's request; keep it updated like the other docs.)
 
-## Status snapshot (2026-12-30)
+## Status snapshot (2026-12-31)
 
 **Merged.** Stage 1a (PR #6), then the Stage 1a analysis tool and the range
-probe (PR #7).
+probe (PR #7), then Stage 1b with its analysis, doc rewrites and README
+figure (PR #8, squash 97eaf37).
+
+**Stage 2 done, awaiting merge** on branch `v2-stage2-physics-selector`: the
+code, the checkpoints, both runs, the analysis and the docs are committed.
+Next: Stage 3 (fast evaluator) on a new branch after the squash merge.
 
 **Results so far** (mean oracle headroom over `ctle-S0-L2-M2-H2`):
 
@@ -183,12 +248,30 @@ probe (PR #7).
 - **Range probe: widen.** Codes −1 and −2 below every stage gave P1 0.35 dB
   and P4 0.10 dB on average. User decision: all three stages at codes −2..4
   (5 × 7³ = 1,715 candidates), shelf unchanged.
-- **Stage 1b** (branch `v2-stage1b-extended-profile`, benchmark
-  `ml-equalizer-3stage-sim-v2b`): the code is commit ebd9352 and its PR is
-  open. The user's run is in `data/ml_equalizer/v2-stage1b-diagnostic` and
-  is analyzed. Later commits add `ctle_v2b_analysis`, the `refl-echo`
-  description fix, the doc rewrites (commands, proposal, README) and the
-  README results figure.
+- **Stage 1b** (benchmark `ml-equalizer-3stage-sim-v2b`): the user's run is
+  in `data/ml_equalizer/v2-stage1b-diagnostic` and is analyzed.
+- **Stage 2** runs: `data/ml_equalizer/v2-stage2-labels` and
+  `data/ml_equalizer/v2-stage2-selector`, analyzed (algorithm note §8.4).
+
+**Stage 2 findings** (four-setting design, 80 validation scenarios per
+profile):
+
+| | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| Physics, mean regret (gate ≤ 0.1 dB) | 0.024 | 0.037 | 0.035 | 0.060 |
+| Physics, best of its top 5 | 0.009 | 0.019 | 0.020 | 0.030 |
+| Coarse-to-fine (about 110 measurements, about 11M symbols) | 0.050 | 0.012 | 0.004 | 0.124 |
+
+- 17,600 acquisition symbols, about 600× fewer than coarse-to-fine. Physics
+  beats it for P4 (5 against 22 scenarios above 0.2 dB) and for P1.
+- The oracle's regret is below 0.003 dB: the error is in the estimates,
+  chiefly the noise split (strong σ_HF is taken for input noise; P4 at 28 dB
+  with high noise moves input noise into TX noise). Without setting C the
+  regret grows 1.4–2×.
+- `stress` (fixed-phase aggressors, not gated): P1–P3 0.30–0.41 dB, P4
+  0.08 dB.
+- Run times on the user's laptop (6 workers): labels 225 min, selector
+  40 min, both without a stop (recipe: "Long runs" in the commands doc).
 
 **Stage 1b findings:**
 
@@ -208,8 +291,18 @@ probe (PR #7).
 - The CTLE choice decides pass or fail at 11 dB in 0–5 of 24 scenarios per
   profile and family.
 
-**Next: Stage 2**, the physics selector (plan §5.2–5.3), on a new branch
-after the Stage 1b PR is merged. From the analysis: use drifting aggressors
-in its labels, validate on continuous channel values, report the loss lookup
-table as a baseline, and expect P4 to be where a selector can beat search on
-quality.
+**Stage 2 design** (`v2-physics-selector-v1`, settled by scratch probes):
+
+- Four reference settings, A = `ctle-S0-L2-M2-H2`, A/2 (half a UI later),
+  B = `ctle-S0-L2-M2-H-2`, C = `ctle-S0-L-2-M-2-H2`, in four interleaved
+  rounds of 100 + 1,000 symbols (17,600 in all). Interleaving is needed
+  because drifting aggressors make separate bursts see different phases.
+- Flat crosstalk shape; NNLS noise split on lags 0–3. P4's remaining error
+  (mean about 0.06–0.07 dB against the oracle in probes) is a split bias, not
+  noise: longer acquisitions do not remove it.
+- The 1,715-candidate noise model takes about 70 s per process to build
+  (cached); tests use a 54-candidate subset.
+- Gate: the four-setting design's mean regret ≤ 0.1 dB per profile on the
+  `extended`, `continuous` and `stress-drift` families, with no invalid choice.
+  `base` and `stress` are reported with the fixed-phase caveat.
+- Both runs are done (see "Stage 2 findings" above).

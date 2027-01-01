@@ -1,17 +1,19 @@
-"""Tests for the Stage 1b results figure (examples/ml_results_figure.py).
+"""Tests for the ML results figure (examples/ml_results_figure.py).
 
 The script lives in examples/, outside the package, so it is loaded from its
-file. The data step is checked on a hand-made analysis, where every expected
-number can be worked out by hand. The drawing step is checked by writing a
-PNG. The command line is checked with the analysis replaced by a fake, and
-once end to end: the real diagnostic writes a small synthetic Stage 1b run
-(with a fake measure function), and the figure is drawn from it.
+file. The data step is checked on a hand-made analysis and a hand-made Stage 2
+selector run, where every expected number can be worked out by hand. The
+drawing step is checked by writing a PNG. The command line is checked with the
+analysis replaced by a fake, and once end to end: the real diagnostic writes a
+small synthetic Stage 1b run (with a fake measure function), and the figure is
+drawn from it.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -20,6 +22,7 @@ import pytest
 # The figure needs matplotlib, an optional dependency: skip these tests without it.
 pytest.importorskip("matplotlib")
 
+from serdes_sim import ctle_v2_selector as selector_diagnostic  # noqa: E402
 from serdes_sim import ctle_v2b_diagnostic as diag  # noqa: E402
 from serdes_sim.ctle_benchmark_v2 import CandidateEvaluationV2, CtleBenchmarkV2Config  # noqa: E402
 
@@ -84,6 +87,29 @@ def _analysis(quick=False, table_p4=0.4):
     }
 
 
+def _selector_run(quick=False, version=None, scenarios=24, p4=0.06, profiles=("P1", "P4")):
+    """A hand-made Stage 2 selector run, as load_selector_run returns it.
+
+    The gate design (four-setting) has an extended-family mean regret of
+    0.02 dB for P1 and p4 dB for P4, over `scenarios` scenarios each.
+    """
+    means = {"P1": 0.02, "P4": p4}
+    return {
+        "manifest": {
+            "diagnostic_version": selector_diagnostic.DIAGNOSTIC_VERSION if version is None else version,
+            "quick": quick,
+            "gate": {"design": "four-setting"},
+            "acquisition_symbols": {"four-setting": 17600, "three-setting": 13200},
+        },
+        "summary": {
+            "profiles": {
+                name: {"four-setting": {"extended": {"scenarios": scenarios, "regret_db": _describe(means[name])}}}
+                for name in profiles
+            }
+        },
+    }
+
+
 # ------------------------------------------------------------------ data
 def test_collect_figure_data_takes_the_gate_and_the_baselines():
     """Bars are the gate's headroom; each row is the mean over the profiles, with their lowest and highest value."""
@@ -129,6 +155,42 @@ def test_collect_figure_data_rejects_a_missing_headroom_or_family():
     result["run"]["gate"]["gate_family"] = "stress"
     with pytest.raises(ValueError, match="no stress scenarios"):
         figure.collect_figure_data(result)
+
+
+def test_the_physics_selector_row_comes_last():
+    """With a selector run, its row follows the four baselines: mean of 0.02 and 0.06 dB, range 0.02 to 0.06 dB."""
+    data = figure.collect_figure_data(_analysis(), _selector_run())
+    assert [method.label for method in data.methods] == ALL_METHODS + [figure.SELECTOR_LABEL]
+    row = data.methods[-1]
+    assert (row.mean_db, row.low_db, row.high_db) == (pytest.approx(0.04), 0.02, 0.06)
+    # The acquisition length of the gate design, then one training on the chosen setting.
+    assert row.detail == "17,600 symbols + 1 measurement"
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"quick": True}, "quick"),  # a smoke run is not a result
+        ({"version": "v2-stage1b-diagnostic-v1"}, "not a Stage 2 selector run"),  # another tool's folder
+        ({"scenarios": 23}, "23 extended scenarios"),  # other links than the figure's
+        ({"profiles": ("P1",)}, "no extended results for profile P4"),  # a profile is missing
+        ({"p4": None}, "no mean regret"),  # a profile without a finite mean
+    ],
+)
+def test_a_wrong_selector_run_is_refused(changes, message):
+    """Each way a selector run can fail to match the figure gives a ValueError that says why."""
+    with pytest.raises(ValueError, match=message):
+        figure.collect_figure_data(_analysis(), _selector_run(**changes))
+
+
+def test_load_selector_run_reads_both_files(tmp_path):
+    """The manifest and the summary are read as written; a folder without them is refused."""
+    run = _selector_run()
+    for name in ("manifest", "summary"):
+        (tmp_path / f"{name}.json").write_text(json.dumps(run[name]), encoding="utf-8")
+    assert figure.load_selector_run(tmp_path) == run
+    with pytest.raises(ValueError, match="no manifest.json"):
+        figure.load_selector_run(tmp_path / "missing")
 
 
 def test_measurement_text_rounds_large_means_to_tens():
@@ -232,6 +294,32 @@ def test_main_draws_every_directory_into_the_output(tmp_path, monkeypatch, capsy
     assert seen == [Path("run-p1p2"), Path("run-p3p4")]
     assert output.exists()
     assert "Wrote" in capsys.readouterr().out
+
+
+def test_main_adds_the_selector_row(tmp_path, monkeypatch):
+    """--selector reads the folder and adds the physics row; the figure is drawn with it."""
+    _fake_analysis(monkeypatch, _analysis(), [])
+    folder = tmp_path / "selector"
+    folder.mkdir()
+    for name, content in _selector_run().items():
+        (folder / f"{name}.json").write_text(json.dumps(content), encoding="utf-8")
+    # Keep the data the figure is drawn from.
+    drawn = []
+    original = figure.draw_figure
+    monkeypatch.setattr(figure, "draw_figure", lambda data, path: drawn.append(data) or original(data, path))
+    output = tmp_path / "figure.png"
+    assert figure.main(["run", "--selector", str(folder), "--output", str(output)]) == 0
+    assert drawn[0].methods[-1].label == figure.SELECTOR_LABEL
+    assert output.exists()
+
+
+def test_main_refuses_a_wrong_selector_folder(tmp_path, monkeypatch):
+    """A folder without the selector's files stops with a usage error, and no figure is written."""
+    _fake_analysis(monkeypatch, _analysis(), [])
+    output = tmp_path / "figure.png"
+    with pytest.raises(SystemExit):
+        figure.main(["run", "--selector", str(tmp_path / "empty"), "--output", str(output)])
+    assert not output.exists()
 
 
 def test_main_refuses_a_quick_run(tmp_path, monkeypatch):
