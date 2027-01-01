@@ -1,10 +1,10 @@
-# Three-stage CTLE benchmark V2 (Stages 1a, 1b and 2)
+# Three-stage CTLE benchmark V2 (Stages 1a to 3)
 
 ## Status and scope
 
 This document defines two benchmark profiles of the
-[V2 plan](ML_EQUALIZER_V2_PLAN.md), and the Stage 2 physics selector that
-is scored on them:
+[V2 plan](ML_EQUALIZER_V2_PLAN.md), the Stage 2 physics selector that is
+scored on them, and the Stage 3 fast evaluator:
 
 | Profile | Stage | Content |
 |---|---|---|
@@ -15,6 +15,13 @@ Stage 2 adds no benchmark profile. Its selector picks a CTLE from a short
 reference acquisition and is scored on Stage 1b labels
 ([Stage 2](#stage-2-physics-selector-v2-physics-selector-v1)). Its gate
 passed on 2026-12-31 ([result](#result-2026-12-31)).
+
+Stage 3 adds no benchmark profile either. Its fast evaluator measures one
+candidate the way a receiver could: briefly, and with new noise each time
+([Stage 3](#stage-3-fast-evaluator-v2-fast-evaluator-v1)). Its settings and
+gate were fixed before any run (plan §9.1). On 2027-01-01 the gate failed:
+the top-5 check passed, the fast search did not
+([result](#result-2027-01-01)).
 
 Stage 1a changes the receiver model of
 [benchmark V1](ML_EQUALIZER_BENCHMARK_3STAGE_V1.md) where the
@@ -39,7 +46,9 @@ lives in new modules:
 | `serdes_sim.ctle_physics_v2` | Stage 2 physics selector: reference acquisition, pulse and noise fits, figure of merit, oracle |
 | `serdes_sim.ctle_v2_validation_labels` | Stage 2 validation labels: two more scenario families, measured with the Stage 1b benchmark |
 | `serdes_sim.ctle_v2_selector` | Stage 2 diagnostic and gate: the selector against the labels |
-| `serdes_sim.ctle_v2_checkpoint` | Checkpoints of the long Stage 2 runs: one file per finished task, `--resume` |
+| `serdes_sim.ctle_v2_checkpoint` | Checkpoints of the long Stage 2 and Stage 3 runs: one file per finished task, `--resume` |
+| `serdes_sim.ctle_fast_v2` | Stage 3 fast evaluator: a short measurement with its own random streams, its symbol count, the fast search |
+| `serdes_sim.ctle_v2_fast_diagnostic` | Stage 3 diagnostic and gate: fast choices against full-evaluator choices |
 
 Like V1, every block is a behavioral, linear model. None of it is a
 transistor-level design, a device codebook or a CMIS compliance test.
@@ -835,6 +844,172 @@ on the 80 validation scenarios (`extended`, `continuous`, `stress-drift`):
 
 The full analysis is in the
 [algorithm note, section 8.4](ML_EQUALIZER_ALGORITHM_AND_MODEL.md#84-stage-2-physics-picks-the-ctle).
+
+## Stage 3: fast evaluator (`v2-fast-evaluator-v1`)
+
+A receiver measures one CTLE setting at a time, briefly, and each
+measurement sees new noise. The full evaluator cannot work like that: it
+measures every candidate on 100,000 symbols, and all candidates of a scenario
+share the same random streams. Stage 3 defines a fast evaluator that a
+receiver could run, and checks that its choices are as good as the full
+evaluator's. The settings and the gate were fixed in
+[plan §9.1](ML_EQUALIZER_V2_PLAN.md#91-stage-3-pre-registration-frozen-2026-12-31-before-any-stage-3-run)
+before any run.
+
+### Fast measurement
+
+It is the Stage 1b evaluator itself, with shorter streams and a new seed
+(module `ctle_fast_v2`). Fast and full results therefore differ only in
+length, training and noise, never in the signal model.
+
+| Step | Symbols | What happens |
+|---|---|---|
+| Settle | 256 | Wait after the CTLE switch. The slowest pole (the shallowest shelf, about 17 UI) decays by about e⁻¹⁵ |
+| FFE delay | 5–7 | The decision delay: the cursor (4) plus the FFE's pre-cursor taps |
+| Training | 2,000 | Least squares on known symbols; P4 solves its FFE and DFE jointly |
+| Measurement | 8,000 | The CMIS minimum eye SNR: the score |
+| **Charged per try** | **10,261–10,263** | P1 and P4 10,261, P2 10,262, P3 10,263 |
+
+- **New streams every time.** Each measurement has its own seed,
+  `SeedSequence((scenario seed, 33, CRC-32 of the scenario ID, profile, draw, task, candidate))`.
+  Marker 33 keeps these streams apart from the evaluator's (2) and the
+  Stage 2 acquisition's (22). A drifting aggressor starts at a random phase
+  (k/64 UI).
+- **Not charged:** the simulation keeps training and measurement in separate
+  streams, so it draws a second warm-up in front of the measurement.
+  Hardware measures right after training, so that warm-up is not counted.
+- **Idealization:** the clock lock uses the candidate's true pulse, as in the
+  labels and the Stage 2 acquisition: no lock noise and no clock-recovery
+  time.
+- **NLMS** (μ = 0.01, from a pass-through start, on the same symbols) is a
+  P4 sensitivity only. The labels stay the full evaluator with LS.
+
+### Diagnostic (`v2-stage3-fast-diagnostic-v1`)
+
+`python -m serdes_sim.ctle_v2_fast_diagnostic` reads the Stage 1b run and
+the Stage 2 labels, re-runs the Stage 2 physics selector (four settings; it
+is deterministic, and `--check-selector` confirms its choices against the
+Stage 2 run), and measures.
+
+| Word | Meaning |
+|---|---|
+| Label | The full evaluator's stored score (50,000 training and 50,000 measured symbols, LS) |
+| Regret | The scenario's best label minus the label of the chosen candidate (dB) |
+| Full repeat | The full evaluator on a new seed, shared by every candidate it measures: an equally careful choice that sees other noise |
+| Added regret | The fast choice's regret minus the full repeat's, same task and draw |
+| Draw | New fast streams and one new full repeat; 4 per scenario |
+
+| Task | Fast choice | Full-repeat choice | Gated |
+|---|---|---|---|
+| `top5` | The best fast measurement among the physics top 5 | The best full-repeat measurement among the same 5 | Yes |
+| `search` | Coarse-to-fine, run live on fast measurements (noise can change its path) | Coarse-to-fine on the full repeat | Yes |
+| `top5-nlms` | As `top5`, trained by NLMS | As `top5` | No: P4 sensitivity |
+
+**Gate.** For every profile and both gated tasks: over the 80 validation
+scenarios (`extended`, `continuous`, `stress-drift`), the mean of each
+scenario's mean added regret (over its 4 draws) is at most 0.05 dB, and no
+choice is invalid (no valid measurement, or an invalid label). Intervals are
+95% t-intervals over scenarios, not over draws.
+
+**Reported, not gated:**
+
+| Item | Content |
+|---|---|
+| Does the fast check help? | Physics top 1 against physics plus K = 1, 2, 3 or 5 fast checks (the K best predictions, measured once each): mean and p95 regret, symbols. K checks "help" only if the 95% interval of the paired reduction in regret is above zero |
+| Combined choice | The best of w × prediction + (1 − w) × measurement, with w = σ_m² / (σ_p² + σ_m²). σ_p and σ_m are the within-scenario error spreads of the prediction and of one fast measurement, set on 24 calibration scenarios (`cal-01` to `cal-24`: the continuous generator with seed 5000), outside the 80 |
+| Consistency | On the 81 coarse points of every search: Spearman rank correlation and top-5 overlap with the labels, fast and full repeat; the flip rate (a choice other than the labels' own choice for the task) |
+| Winner's optimism | The winner's own fast score minus its label. Picking the maximum biases it upward, so the achieved SNR of every choice is its label |
+
+### Cost
+
+| Method | Symbols before the choice |
+|---|---|
+| Physics (Stage 2) | 17,600 |
+| Physics plus K fast checks | 17,600 + K × 10,261 (P1) |
+| Fast search | Its number of tries × 10,261 (measured in the run) |
+| Long search | Its number of tries × 100,000 |
+
+The final choice of every method is verified the same way, so verification
+is not counted.
+
+### Outputs
+
+| File | Content |
+|---|---|
+| `report.md` | The gate, both choices per task, consistency, the fast-check study, calibration, symbols, notes |
+| `summary.json` | Every number in the report, plus the worker time per task |
+| `choices.csv` | One row per profile, scenario, draw and task |
+| `checks.csv` | One row per profile, scenario, draw, number of checks and rule |
+| `calibration.csv` | The calibration scenarios: prediction, label and fast score of each top-5 candidate |
+| `measurements.csv` | Every fast, full-repeat and NLMS measurement, next to its label |
+| `manifest.json` | Versions, label runs, fast and label settings, symbol counts, the calibration scenarios |
+
+Each finished task (one profile in one scenario) is kept in
+`<output>.checkpoint/`, as in Stage 2 ([checkpoints](#checkpoints-and-resume)).
+A search whose coarse measurements are all invalid is kept as a search
+without a choice (an invalid choice for the gate), so it cannot stop the run.
+
+### Run time
+
+Measured on a 4-core, 8-thread laptop: one fast measurement takes 63–114 ms
+and one full evaluation 120–490 ms. A draw of the hardest scenario
+(28 dB, high noise, crosstalk) takes 21 s for P1 and 56 s for P4. The quick
+run (10 tasks, 2 workers) took 2.5 minutes. The main run (416 tasks) took
+67 minutes with 6 workers; it had been estimated at 2.5 hours.
+
+### Result (2027-01-01)
+
+**The gate failed.** The `top5` task passed for every profile; the `search`
+task failed for every profile. No choice was invalid, and the physics top 1
+equals the Stage 2 choice in 320 of 320 cases.
+
+| Profile | `top5` added regret (95% interval) | `search` added regret (95% interval) |
+|---|---|---|
+| P1 | 0.029 (0.023–0.035) | 0.069 (0.058–0.080) |
+| P2 | 0.025 (0.020–0.030) | 0.071 (0.059–0.082) |
+| P3 | 0.026 (0.021–0.032) | 0.081 (0.072–0.089) |
+| P4 | 0.029 (0.023–0.035) | 0.059 (0.042–0.075) |
+
+Mean regret of each way of choosing, over the 80 scenarios (dB):
+
+| Profile | Physics top 1 | Fast search | Long search (full repeat) |
+|---|---|---|---|
+| P1 | 0.024 | 0.120 | 0.050 |
+| P2 | 0.037 | 0.084 | 0.014 |
+| P3 | 0.035 | 0.085 | 0.005 |
+| P4 | 0.060 | 0.189 | 0.130 |
+| Symbols before the choice | 17,600 | 1.14–1.18 million | 10.7–11.4 million |
+
+- **Why the search fails.** One fast try is noisy: the spread of its error
+  near the best candidates is 0.12–0.14 dB (the median over scenarios), and
+  0.20–0.28 dB in `stress-drift`, where a short window sees only part of the
+  drifting aggressor's cycle. Plan §3.5 expected 0.085 dB. The search keeps
+  the best of about 114 such tries among near-ties, and that pick costs
+  0.06–0.07 dB (the full repeat: at most 0.004 dB). Its noisy coarse step
+  also starts from another coarse point in 56–72% of the searches (full
+  repeat: 4–13%).
+- **The winner looks too good.** Its own fast score is 0.14–0.20 dB (`top5`)
+  and 0.19–0.28 dB (`search`) above its label, so it is never reported as the
+  achieved SNR.
+- **Consistency on the 81 coarse points:** Spearman 0.94–0.99 fast against
+  0.997–0.999 for the full repeat; top-5 overlap 2.6–3.6 against 4.6–4.8.
+- **Fast checks do not improve the physics choice; K = 1 is recommended.**
+  Within a scenario, the prediction's error (0.024–0.039 dB, calibration) is
+  2.8–5.5 times smaller than one fast try's (0.11–0.13 dB), so the combined rule
+  puts 0.89–0.97 of its weight on the prediction. With the measured rule,
+  more checks make the choice slightly worse for P1–P3 (by 0.007–0.014 dB at
+  K = 5) and leave P4 unchanged. The combined rule helps only P4, by
+  0.006–0.008 dB. One fast try still verifies the chosen link.
+- **NLMS (P4 sensitivity):** its fast scores are 1.7 dB below the labels
+  (not converged after 2,000 symbols), and its `top5` regret is 0.093 dB
+  against 0.060 dB with LS. LS stays the fast trainer; this closes the open
+  P4 trainer item.
+- **Cost:** the fast search spends 65–67 times the physics acquisition (about
+  41 times with one fast check); the long search 605–649 times.
+
+What this means: a short measurement is good enough to check the physics
+top 5, but a fast search is not a stand-in for the long search. It stays the
+measured, realistic baseline.
 
 ## Out of scope
 

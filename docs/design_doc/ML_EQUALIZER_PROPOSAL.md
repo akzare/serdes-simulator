@@ -1,9 +1,11 @@
 # Proposal: ML-assisted CTLE selection for a PAM4 SerDes
 
-**Revision 3, 2026-12-31.** V1 is finished. In V2 the benchmark and the
-physics selector (Stage 2) are done, and the Stage 2 gate passed. The fast
-evaluator (Stage 3) is next. This is a simulator study: no result here is a
-hardware claim.
+**Revision 3, 2026-12-31; status 2027-01-01.** V1 is finished. In V2 the
+benchmark and the physics selector (Stage 2) are done, and the Stage 2 gate
+passed. The Stage 3 gate failed: a fast measurement checks the physics top 5
+well enough, but a fast search does not match the long search. The ML gate
+(Stage 5, on the existing labels) is next. This is a simulator study: no
+result here is a hardware claim.
 
 | For | Read |
 |---|---|
@@ -42,9 +44,17 @@ flowchart LR
   correction on top of it.
 - **V2 Stage 2 result.** The physics selector picks the CTLE from 17,600
   known symbols. On 80 validation scenarios per profile its mean regret is
-  0.024–0.060 dB (gate: 0.1 dB), with about 600× fewer symbols than
-  coarse-to-fine, which it beats for P4 (0.060 against 0.124 dB). Details:
+  0.024–0.060 dB (gate: 0.1 dB). Details:
   [algorithm note, section 8.4](ML_EQUALIZER_ALGORITHM_AND_MODEL.md#84-stage-2-physics-picks-the-ctle).
+- **V2 Stage 3 result.** A fast search (about 114 tries of about 10,000
+  symbols: about 1.15 million) failed its gate: it loses 0.06–0.08 dB more
+  than the long search. Physics uses about 65× fewer symbols than that fast
+  search before the choice (about 41× including one fast check) and loses
+  less on every profile (0.024–0.060 against 0.084–0.189 dB). The 600× figure
+  of Stage 2 is against the long search (100,000 symbols per try). Fast
+  checks of the top 5 do not improve the physics pick; one verifying try
+  (K = 1) is recommended. Details:
+  [algorithm note, section 8.5](ML_EQUALIZER_ALGORITHM_AND_MODEL.md#85-stage-3-a-fast-search-is-not-a-long-search).
 - **Shared pattern.** The loop above is the control pattern of the
   [Radar project](https://github.com/akzare/radar-system-notebooks)
   (`docs/ML_RADAR_DETECTION_PROPOSAL.md`): warm start, metric feedback,
@@ -56,7 +66,7 @@ flowchart LR
 | | Hypothesis | Test |
 |---|---|---|
 | V1 (closed) | A model can rank CTLE candidates from a short observation and reach a target with fewer evaluations than conventional search | Not shown: 93% fallback; 32.3 against 34.3 evaluations |
-| V2, main | A physics selector, given a short reference acquisition, picks a CTLE that meets the quality bar with at least 5× fewer symbols than fast coarse-to-fine | Pass bar items 1–3 (section 12), on a fresh holdout. On validation (Stage 2): 0.024–0.060 dB mean regret from 17,600 symbols; measuring its top 5 meets the quality bar |
+| V2, main | A physics selector, given a short reference acquisition, picks a CTLE that meets the quality bar with at least 5× fewer symbols than fast coarse-to-fine | Pass bar items 1–3 (section 12), on a fresh holdout. On validation (Stages 2 and 3): 0.024–0.060 dB mean regret from 17,600 symbols, about 65× fewer than the measured fast search |
 | V2, ML (H_ML) | For a receiver with one sample per symbol, a small learned correction closes at least 80% of the regret gap between baud-rate physics and half-UI physics, on held-out channel families, at the same budget | Pass bar item 4: paired per scenario, p < 0.05 |
 
 If H_ML fails, the result is "physics with a phase-diverse reference is
@@ -291,15 +301,20 @@ flowchart LR
     S1a --> S1b["1b Benchmark"]
     S1b --> S2["2 Physics selector"]
     S2 --> S3["3 Fast evaluator"]
-    S3 --> S4["4 Dataset v2"]
-    S4 --> S5["5 ML gate and MLP"]
+    S3 --> G5{"5 ML gate:<br/>baud-rate physics<br/>on existing labels"}
+    G5 -- "profiles with room" --> S4["4 Dataset v2"]
+    S4 --> S5["5 Correction MLP"]
     S5 --> S6["6 Fallback"]
+    G5 -- "no room: no ML" --> S6
     S6 --> S7["7 Freeze and holdout"]
     classDef done fill:#d4edda,stroke:#2e7d32
     classDef next fill:#fff3cd,stroke:#b7950b
-    class V1,S1a,S1b,S2 done
-    class S3 next
+    class V1,S1a,S1b,S2,S3 done
+    class G5 next
 ```
+
+The ML gate runs right after Stage 3, on the labels that already exist, and
+before any new dataset is made (plan §9.1, item 6).
 
 | Stage | Content | Exit gate | Status |
 |---|---|---|---|
@@ -307,9 +322,10 @@ flowchart LR
 | 1a | Shelf, AFE, P1–P4, crosstalk through the CTLE, clock recovery | Mean headroom ≥ 0.5 dB for one profile, 625 candidates | Passed: 1.08–2.98 dB |
 | 1b | Reflections, TX terms, σ_HF, jitter, aggressor clock drift, PVT; 1,715 candidates | The same gate on the `extended` family, 1,715 candidates | Passed: 0.94–2.74 dB |
 | 2 | Physics selector | Mean top-1 regret ≤ 0.1 dB on validation | Passed: 0.024–0.060 dB |
-| 3 | Fast evaluator | At most 0.05 dB added mean regret | Next |
-| 4 | Dataset v2 (section 10) | Manifest, leakage and factor-correlation checks | — |
-| 5 | ML gate, then the correction MLP | Gate: baud-rate physics mean regret ≥ 0.1 dB, else no ML. Exit: H_ML on validation | — |
+| 3 | Fast evaluator (settings fixed in plan §9.1 before any run) | At most 0.05 dB added mean regret, for two tasks: choosing among the physics top 5, and the full coarse-to-fine search | Failed: top 5 passed (0.025–0.029 dB), the fast search did not (0.059–0.081 dB) |
+| 5 (gate) | ML headroom gate: baud-rate physics (A, B, C; no A/2) on the existing labels | Mean regret ≥ 0.1 dB for a profile, else no ML for it: go to the fallback and the fresh holdout | Next |
+| 4 | Dataset v2 (section 10), only for the profiles the gate leaves open | Manifest, leakage and factor-correlation checks | — |
+| 5 | The correction MLP, for those profiles | H_ML on validation | — |
 | 6 | Fallback rule | Fallback and failure rates on validation | — |
 | 7 | Freeze; holdout and stress tests | The pass bar (section 12) | — |
 

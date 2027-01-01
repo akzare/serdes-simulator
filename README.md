@@ -19,12 +19,16 @@ selector picks a setting from one short recording and loses only 0.04 dB on
 average, as little as a search that tries about 110 settings. P1 to P4 are
 four receiver designs. [How to read this figure](#how-to-read-the-figure).*
 
-**Latest result (Stage 2).** A physics model picks the CTLE setting from a
-short recording of 17,600 known test symbols: about 600 times fewer symbols
-than a trial-and-error search needs. Over 80 test links it loses only 0.02 to
-0.06 dB of signal quality on average; the pass mark, fixed in advance, was
-0.1 dB. For the receiver with the most complex equalizer (P4) it even beats
-the search: 0.06 dB lost against 0.12 dB. [Details](#stage-2-physics-picks-the-ctle).
+**Latest results (Stages 2 and 3).** A physics model picks the CTLE setting
+from a short recording of 17,600 known test symbols. Over 80 test links it
+loses only 0.02 to 0.06 dB of signal quality on average; the pass mark, fixed
+in advance, was 0.1 dB. A search with short tries of about 10,000 symbols
+needs about 65 times more symbols before it chooses (about 41 times,
+counting one short try to check the physics pick), and it loses more on every
+receiver: 0.08 to 0.19 dB. That fast search failed its own test: it was
+meant to choose as well as a long search (100,000 symbols per try, about 600
+times the recording), and it did not. [Stage 2](#stage-2-physics-picks-the-ctle),
+[Stage 3](#stage-3-short-tries-cannot-replace-a-long-search).
 
 **Who it is for:** SerDes and signal-integrity engineers who want to know
 where ML really helps, ML researchers who want a realistic test bed, and
@@ -92,6 +96,7 @@ flowchart LR
 | Known symbols | A test pattern the receiver knows in advance, so it can compare what it receives with what was sent |
 | Physics selector | Predicts the eye SNR of every setting from a short recording of known symbols, with formulas instead of trial runs |
 | Coarse-to-fine search | Try a coarse grid of settings, then try the settings near the best one |
+| Long try, short try | One trial of a setting: tune the FFE and DFE, then measure. A long try uses 100,000 symbols. A short try uses about 10,000 and sees new noise each time, as a real receiver would |
 | Taps | The coefficients of an FFE or DFE. More taps can remove more smear |
 | Clock recovery | Finds the moment to sample each symbol. Mueller–Müller (MM) samples once per symbol; bang-bang (BB) also samples between symbols |
 | Gate | A pass-or-fail check, fixed before a stage runs |
@@ -185,7 +190,7 @@ before the run: a mean regret of at most 0.1 dB for every receiver.
 | Way of choosing the CTLE (80 links) | P1 | P2 | P3 | P4 | Cost before the choice |
 |---|---|---|---|---|---|
 | **Physics selector** | **0.024** | **0.037** | **0.035** | **0.060** | 17,600 known symbols |
-| Physics, then try its 5 best picks | 0.009 | 0.019 | 0.020 | 0.030 | 17,600 symbols + 5 tries |
+| Physics, then try its 5 best picks (long tries) | 0.009 | 0.019 | 0.020 | 0.030 | 17,600 symbols + 5 tries of 100,000 |
 | Coarse-to-fine search | 0.050 | 0.012 | 0.004 | 0.124 | About 110 tries: about 11 million symbols |
 | One CTLE per loss level | 0.195 | 0.104 | 0.103 | 0.282 | The loss must be known |
 | Reference CTLE | 2.80 | 1.42 | 0.97 | 1.99 | None |
@@ -194,15 +199,17 @@ Mean regret in dB, lower is better. What this shows:
 
 - **The gate passed for all four receivers:** 0.02 to 0.06 dB against the
   0.1 dB limit, and no pick was an invalid setting.
-- **About 600 times fewer symbols than the search:** 17,600 against about
-  11 million (about 110 tries of 100,000 symbols each).
+- **About 600 times fewer symbols than the long search:** 17,600 against
+  about 11 million (about 110 tries of 100,000 symbols each). Against a
+  search with short tries, measured in Stage 3, it is about 65 times.
 - **Better than the search where the search is weakest:** for P4, 0.060
   against 0.124 dB, with 5 links above 0.2 dB against 22 (of 80). For P1,
   0.024 against 0.050 dB. For P2 and P3 the search loses less (0.012 and
   0.004 dB), at the cost of its 11 million symbols.
-- **Trying the 5 best picks meets the V2 quality target** on all four
-  receivers: a mean of 0.009 to 0.030 dB, and a 95th percentile of at most
-  0.14 dB (target: 0.05 and 0.2 dB). The final test on new links is Stage 7.
+- **Trying the 5 best picks with long tries meets the V2 quality target** on
+  all four receivers: a mean of 0.009 to 0.030 dB, and a 95th percentile of at
+  most 0.14 dB (target: 0.05 and 0.2 dB). With short tries it does not help
+  (Stage 3). The final test on new links is Stage 7.
 - **The formula is nearly exact; the short recording causes almost all of
   the loss.** Given the true pulse and noise, the same formula loses less
   than 0.003 dB on average. The rest comes from estimating the noise. The hardest link for
@@ -220,6 +227,44 @@ Limits:
   failing, the physics pick changed the verdict once in 234 cases that can
   pass (P4: 10.96 dB instead of 11.12 dB).
 
+### Stage 3: short tries cannot replace a long search
+
+A receiver measures one setting at a time, briefly, and each try sees new
+noise. Stage 3 tests such a **short try**: 256 symbols to settle, 2,000 to
+train the FFE and DFE, and 8,000 to measure, about 10,000 in all. Its test,
+fixed before the run: choices made with short tries may lose at most 0.05 dB
+more than choices made with long tries.
+
+| What the short tries choose (80 links) | P1 | P2 | P3 | P4 | Test |
+|---|---|---|---|---|---|
+| The best of the physics selector's 5 best picks | 0.029 | 0.025 | 0.026 | 0.029 | Passed |
+| A whole coarse-to-fine search | 0.069 | 0.071 | 0.081 | 0.059 | **Failed** |
+
+Extra loss against long tries, in dB. Then each way of choosing, against the
+best setting:
+
+| Way of choosing the CTLE (80 links) | P1 | P2 | P3 | P4 | Symbols before the choice |
+|---|---|---|---|---|---|
+| **Physics selector** | **0.024** | **0.037** | **0.035** | **0.060** | 17,600 |
+| Physics, then the best of its 5 picks by short tries | 0.038 | 0.044 | 0.047 | 0.060 | 17,600 + 5 short tries |
+| Search with short tries | 0.120 | 0.084 | 0.085 | 0.189 | About 1.15 million |
+| Search with long tries | 0.050 | 0.014 | 0.005 | 0.130 | About 11 million |
+
+Mean regret in dB, lower is better. What this shows:
+
+- **One short try is too noisy to rank close settings.** Its error is about
+  0.12 to 0.14 dB, and up to 0.28 dB when the neighbor links' clocks drift.
+  The search keeps the best of about 114 such tries, so noise picks the
+  winner, and the winner's own score reads 0.19 to 0.28 dB too high.
+- **Extra short tries do not improve the physics pick.** For P1 to P3 they
+  make it slightly worse. The recommendation is one short try: it checks the
+  chosen setting, but does not second-guess it.
+- **Physics needs about 65 times fewer symbols than the short-try search**
+  (about 41 times with that one check), and it loses less on every receiver.
+- The test failed as fixed in advance, and the short try was not changed
+  afterwards. It stays the realistic baseline: what a receiver could do
+  without physics.
+
 ### Progress by stage
 
 V2 moves in small stages. Each stage has a gate, fixed before it runs.
@@ -231,7 +276,7 @@ V2 moves in small stages. Each stage has a gate, fixed before it runs.
 | Range probe | Do the settings need more boost? | A little (0.10 to 0.35 dB on average), so each stage got two more codes: 1,715 settings |
 | V2 Stage 1b | Does it still matter with more real-world effects? | Yes: 0.9 to 2.7 dB (the figure above) |
 | V2 Stage 2 | Can physics alone pick the setting from a short recording? | Yes: it loses 0.02 to 0.06 dB on average (gate: 0.1 dB), from 17,600 known symbols |
-| V2 Stage 3 | Can a short, fast measurement check the top picks as well as a long one? | Next |
+| V2 Stage 3 | Can a short, fast measurement check the top picks as well as a long one? | For the top 5 picks, yes; for a whole search, no (test failed). Extra tries do not improve the physics pick |
 
 ## The plan for V2
 
@@ -254,9 +299,10 @@ flowchart LR
 - **ML (Stage 5).** A receiver that cannot sample half a symbol later cannot
   see aliasing or the lock point. A small model would learn only that
   correction; Stage 5 first checks whether it is needed.
-- **Check (Stages 3 and 6).** Try the best few settings with a short
-  measurement. If they disappoint, fall back to the search. Either way,
-  verify the final choice on new data.
+- **Check (Stages 3 and 6).** Try the physics pick once with a short
+  measurement (Stage 3 found that more tries do not help). If it
+  disappoints, fall back to the search. Either way, verify the final choice
+  on new data.
 
 COM (the Channel Operating Margin of the IEEE 802.3 Ethernet standard)
 already computes the best CTLE from a known pulse response. The new part here

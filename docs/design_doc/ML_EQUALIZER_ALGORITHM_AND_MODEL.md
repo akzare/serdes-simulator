@@ -1,9 +1,11 @@
 # CTLE selection: algorithm and model
 
-**Status, 2026-12-31.** V1 is finished and frozen. In V2, the benchmark
+**Status, 2027-01-01.** V1 is finished and frozen. In V2, the benchmark
 (Stages 1a and 1b) and the physics selector (Stage 2) are done: the Stage 2
-gate passed for all four receiver profiles. The fast evaluator (Stage 3) is
-next. Everything here is a software simulation, not measured hardware.
+gate passed for all four receiver profiles. The Stage 3 gate failed: a fast
+measurement checks the physics top 5 well enough, but a fast search does not
+match the long search (section 8.5). The ML gate (Stage 5) is next.
+Everything here is a software simulation, not measured hardware.
 
 ## 1. The problem
 
@@ -230,13 +232,17 @@ flowchart LR
 flowchart LR
     B["Realistic benchmark<br/>Stages 1a, 1b"] --> P["Physics selector<br/>Stage 2"]
     P --> F["Fast evaluator<br/>Stage 3"]
-    F --> D["Dataset v2<br/>Stage 4"]
-    D --> G{"ML gate, Stage 5:<br/>physics regret at least 0.1 dB?"}
-    G -- yes --> ML["Small MLP that<br/>corrects physics"]
+    F --> G{"ML gate, Stage 5:<br/>baud-rate physics regret<br/>at least 0.1 dB?"}
+    G -- yes --> D["Dataset v2, Stage 4,<br/>for those profiles"]
+    D --> ML["Small MLP that<br/>corrects physics"]
     G -- no --> NO["No ML:<br/>physics is the result"]
     ML --> FB["Fallback rule<br/>Stage 6"]
+    NO --> FB
     FB --> FR["Freeze and test<br/>on a fresh holdout, Stage 7"]
 ```
+
+The ML gate runs right after Stage 3, on the labels that already exist, and
+before any new dataset is made (plan §9.1, item 6).
 
 | Item | V1 | V2 |
 |---|---|---|
@@ -341,7 +347,10 @@ flowchart TD
 
 - The diagnostics train by least squares: the question is how much the CTLE
   choice matters with a well-trained equalizer. NLMS was within 0.03 dB for
-  P1 and P3, but 0.9 dB lower for P4 (an open Stage 3 item).
+  P1 and P3, but 0.9 dB lower for P4. Stage 3 settled this: the labels stay
+  LS, the fast evaluator uses LS for every profile, and NLMS for P4 is a
+  sensitivity result only (plan §9.1, item 3). On 2,000 training symbols
+  NLMS read 1.7 dB low and chose worse than LS (0.093 against 0.060 dB).
 - One evaluation takes 25–90 ms.
 - The evaluator draws no random numbers. All candidates of a scenario share
   its random streams, so differences between candidates are exact, and
@@ -453,16 +462,31 @@ invalid choice. **Passed** for all four profiles (section 8.4).
 
 ### 6.3 Fast evaluator (Stage 3)
 
+Settings frozen in plan §9.1 before any Stage 3 run (module `ctle_fast_v2`):
+
 | Step | Full evaluator (labels) | Fast evaluator (online) |
 |---|---|---|
-| Settle | Fixed skip | Modeled: the shelf settles slowly |
-| Train | 50,000 symbols | About 2,000 |
-| Measure | 50,000 symbols | About 8,000 |
+| Settle | 256-symbol warm-up | 256 symbols, charged (the slowest pole, about 17 UI, decays by about e⁻¹⁵) |
+| Train | 50,000 symbols, LS | 2,000 symbols, LS; FFE and DFE solved jointly for P4 |
+| Measure | 50,000 symbols | 8,000 symbols |
 | Random streams | Shared by all candidates | New for every measurement, as in hardware |
+| Symbols per try | 100,000 | 10,261–10,263 (settle, FFE delay, training, measurement) |
 
-- At 8,000 symbols, one measurement has about 0.085 dB of noise, the same size
-  as the gaps between near ties. Shared streams would hide that.
-- **Exit gate:** at most 0.05 dB added mean regret.
+- At 8,000 symbols, one measurement was expected to have about 0.085 dB of
+  noise, the same size as the gaps between near ties. Shared streams would
+  hide that. Measured: 0.12–0.14 dB near the best candidates, and 0.20–0.28 dB
+  with the drifting aggressors of `stress-drift`.
+- The clock lock still uses the candidate's true pulse: an idealization (no
+  lock noise, no clock-recovery time).
+- **Exit gate:** the fast choice adds at most 0.05 dB mean regret over a
+  full-evaluator choice with its own independent streams, per profile, for
+  two tasks: choosing among the physics top 5, and the complete
+  coarse-to-fine search run live with fast measurements.
+- **Also measured:** whether 1, 2, 3 or 5 fast checks beat physics top 1,
+  and the symbols each method needs. A winner's own fast score is never
+  reported as its SNR: picking the maximum biases it upward.
+- **Result:** the gate failed. The top-5 task passed; the fast search did not
+  (section 8.5).
 
 ### 6.4 ML: a small correction on top of physics (Stage 5)
 
@@ -503,14 +527,15 @@ flowchart TD
     A["Rank all candidates<br/>by predicted SNR"] --> B["Fast-measure the top candidate"]
     B --> C{"Measured and predicted<br/>differ by more than τ?"}
     C -- yes --> CF["Escalate to fast<br/>coarse-to-fine"]
-    C -- no --> D["Fast-measure the next ones,<br/>up to K = 1–3 in all"]
-    D --> E["Best measured"]
+    C -- no --> E["Keep the top candidate"]
     CF --> E
     E --> V["Verify with the full evaluator:<br/>reported, never used to choose"]
 ```
 
-- K is chosen on validation. τ is the 99th percentile of the prediction error
-  on validation.
+- K = 1. Stage 3 measured K = 1, 2, 3 and 5: more fast checks do not improve
+  the choice, and for P1 to P3 they make it slightly worse (section 8.5). The
+  one fast try verifies the link and feeds the consistency check. τ is the
+  99th percentile of the prediction error on validation.
 - Optional: stop early once a target SNR, T_link, is met.
 
 ### 6.6 Cost, pass bar and attribution
@@ -532,7 +557,10 @@ Planning estimates for 625 candidates:
 
 Measured in Stage 2 (1,715 candidates): the acquisition is 17,600 symbols;
 coarse-to-fine with the full evaluator measured 106–114 candidates of 100,000
-symbols each, about 11 million symbols.
+symbols each, about 11 million symbols. Measured in Stage 3: the fast search
+spends 1.14–1.18 million symbols (about 114 tries of 10,261–10,263), so
+physics is about 65× below it, or about 41× with one fast check. That meets
+the cost bar (item 2 below) on validation.
 
 **Pass bar** (fresh holdout, in priority order):
 
@@ -562,14 +590,16 @@ flowchart LR
     S1a --> S1b["1b Benchmark, part 2"]
     S1b --> S2["2 Physics selector"]
     S2 --> S3["3 Fast evaluator"]
-    S3 --> S4["4 Dataset v2"]
-    S4 --> S5["5 ML gate and MLP"]
+    S3 --> G5{"5 ML gate"}
+    G5 -- "profiles with room" --> S4["4 Dataset v2"]
+    S4 --> S5["5 Correction MLP"]
     S5 --> S6["6 Fallback"]
+    G5 -- "no room: no ML" --> S6
     S6 --> S7["7 Freeze and holdout"]
     classDef done fill:#d4edda,stroke:#2e7d32
     classDef next fill:#fff3cd,stroke:#b7950b
-    class S1a,S1b,S2 done
-    class S3 next
+    class S1a,S1b,S2,S3 done
+    class G5 next
 ```
 
 | Stage | Content | Exit gate | Status |
@@ -579,9 +609,10 @@ flowchart LR
 | — | Catalog-range probe | — | "Widen" (PR #7) |
 | 1b | Reflections, TX terms, σ_HF, jitter, clock drift, PVT; 1,715 candidates | The same gate on the `extended` family, 1,715 candidates | Passed (PR #8) |
 | 2 | Physics selector | Mean top-1 regret ≤ 0.1 dB on validation | Passed (2026-12-31): 0.024–0.060 dB |
-| 3 | Fast evaluator | ≤ 0.05 dB added regret | Next |
-| 4 | Dataset v2 (stress matrix) | Manifest, leakage and factor-correlation checks | — |
-| 5 | ML gate, then the correction MLP | Gate: baud-rate physics regret ≥ 0.1 dB. Exit: H_ML met | — |
+| 3 | Fast evaluator | ≤ 0.05 dB added regret, for the top-5 check and the fast search | Failed (2027-01-01): top 5 passed (0.025–0.029 dB), the fast search did not (0.059–0.081 dB) |
+| 5 (gate) | ML gate on the existing labels | Baud-rate physics regret ≥ 0.1 dB for a profile | Next |
+| 4 | Dataset v2 (stress matrix), only for the profiles the gate leaves open | Manifest, leakage and factor-correlation checks | — |
+| 5 | The correction MLP | H_ML met | — |
 | 6 | Fallback rule | Fallback and failure rates | — |
 | 7 | Freeze; fresh holdout and stress tests | The pass bar | — |
 
@@ -598,6 +629,8 @@ flowchart LR
 | 2026-12-30 | Stage 1b run analyzed | Gate passed; fixed-phase crosstalk artifact found; Stage 2 is next |
 | 2026-12-30 | V2 Stage 2 code | Physics selector (four interleaved settings), 56 more labeled scenarios with drifting aggressors, the selector diagnostic |
 | 2026-12-31 | Stage 2 runs | Gate passed for P1–P4. Checkpoints and `--resume` added after two lost label runs |
+| 2026-12-31 | V2 Stage 3 code | Pre-registration (plan §9.1), the fast evaluator and its diagnostic |
+| 2027-01-01 | Stage 3 run | Gate failed: top 5 passed, the fast search did not. K = 1 recommended; LS stays the fast trainer |
 
 This note is updated after each stage.
 
@@ -692,14 +725,54 @@ More numbers (four settings, the 80 validation scenarios):
 | Finding | Numbers | What it means |
 |---|---|---|
 | The gate passed | 0.024–0.060 dB against 0.1 dB; no invalid choice | Physics alone picks the CTLE |
-| About 600× fewer symbols than the search | 17,600 against about 11 million | The cost half of the pass bar looks reachable (it is judged against the fast search of Stage 3) |
+| About 600× fewer symbols than the long search (100,000 symbols per try) | 17,600 against about 11 million | Against the fast search measured in Stage 3: about 65× (section 8.5) |
 | Better than the search for P4 | 0.060 against 0.124 dB; 5 against 22 scenarios above 0.2 dB | Where search is weakest (the DFE receiver), physics wins |
-| Measuring the top 5 meets the quality bar on validation | Mean 0.009–0.030 dB, 95th percentile at most 0.14 dB (bar: 0.05 and 0.2 dB) | K = 1–3 is chosen in Stage 6; the bar is judged on a fresh holdout in Stage 7 |
+| Measuring the top 5 meets the quality bar on validation | Mean 0.009–0.030 dB, 95th percentile at most 0.14 dB (bar: 0.05 and 0.2 dB) | Measured here with the labels (long, exact tries). With fast tries it does not help (section 8.5) |
 | The formula is nearly exact | True-input regret below 0.003 dB on average | Almost all of the loss is estimation error, not model error |
 | Setting C matters | Three settings: about twice the regret, condition number 81 against 37, tails up to 0.88 dB | Keep four settings |
 | The noise split is the weak point | Strong HF-stage noise (3 mV): 0.27–0.43 dB, the split calls it input noise. P4 at 28 dB with high noise and crosstalk: 0.29–0.30 dB, the split moves input noise into TX noise | The first thing to improve, with ML or a better split |
 | The fixed-phase crosstalk artifact stays out of the gate | `stress` family, P1–P3: 0.30–0.41 dB; P4: 0.08 dB | Expected: the selector averages over the aggressor phase, and real aggressor clocks drift |
 | Pass or fail at 11 dB | Changed once in 234 scenario–profile pairs that can pass (P4: 10.96 dB against 11.12 dB) | The choice rarely decides pass or fail |
+
+### 8.5 Stage 3: a fast search is not a long search
+
+The fast evaluator measures one candidate as a receiver could: 256 settle,
+2,000 training and 8,000 measured symbols, with new noise each time. The
+diagnostic compared its choices with those of the full evaluator on its own
+new streams (the *full repeat*), 4 draws per scenario, on the same 80
+validation scenarios. The gate (plan §9.1): the fast choice may add at most
+0.05 dB mean regret, for both tasks.
+
+| Task | Added regret, P1 / P2 / P3 / P4 (dB) | Gate |
+|---|---|---|
+| Choose among the physics top 5 | 0.029 / 0.025 / 0.026 / 0.029 | Passed |
+| Coarse-to-fine search, run live | 0.069 / 0.071 / 0.081 / 0.059 | **Failed** |
+
+Mean regret of each way of choosing (dB), and its cost:
+
+| Method | P1 | P2 | P3 | P4 | Symbols before the choice |
+|---|---|---|---|---|---|
+| Physics top 1 | **0.024** | **0.037** | **0.035** | **0.060** | 17,600 |
+| Physics top 5, fast tries | 0.038 | 0.044 | 0.047 | 0.060 | 17,600 + 5 fast tries |
+| Fast search | 0.120 | 0.084 | 0.085 | 0.189 | 1.14–1.18 million |
+| Long search (full repeat) | 0.050 | 0.014 | 0.005 | 0.130 | 10.7–11.4 million |
+
+**Findings:**
+
+| Finding | Numbers | What it means |
+|---|---|---|
+| A fast try is noisier than planned | Error spread near the best candidates 0.12–0.14 dB; 0.20–0.28 dB in `stress-drift` (plan: 0.085 dB) | Near ties cannot be told apart by one short try |
+| The search's pick is decided by noise | The best of about 114 tries costs 0.06–0.07 dB (full repeat: at most 0.004 dB); the coarse step starts elsewhere in 56–72% of searches (full repeat: 4–13%) | Why the fast search fails its gate |
+| The winner looks too good | Its own fast score is 0.19–0.28 dB above its label (top 5: 0.14–0.20 dB) | The achieved SNR is always the label |
+| Fast checks do not improve the physics pick | Measured rule: slightly worse for P1–P3 (0.007–0.014 dB at K = 5), no change for P4. Combined rule: P4 gains 0.006–0.008 dB | K = 1 is recommended: the physics pick, verified by one fast try |
+| The prediction beats one fast try | Within a scenario: 0.024–0.039 dB against 0.11–0.13 dB (calibration, 24 scenarios outside the 80) | The combined rule puts 0.89–0.97 of its weight on the prediction |
+| Physics is far cheaper than the fast search | About 65× fewer symbols (about 41× with one fast check), and a lower regret on every profile | The cost bar (at least 5×) is met on validation |
+| NLMS is not a fast trainer | P4: 1.7 dB below the labels; top-5 regret 0.093 against 0.060 dB with LS | LS stays; the open P4 trainer item is closed |
+
+The gate failed as pre-registered, and the evaluator is not changed. A fast
+measurement is good enough to check the physics top 5, but the fast search
+is not a stand-in for the long search; it stays the measured, realistic
+baseline. The run took 67 minutes on the 4-core laptop (6 workers).
 
 ## 9. Files
 
@@ -711,6 +784,7 @@ More numbers (four settings, the 80 validation scenarios):
 | Analysis | — | [`ctle_v2_analysis.py`](../../src/serdes_sim/ctle_v2_analysis.py), [`ctle_v2_range_probe.py`](../../src/serdes_sim/ctle_v2_range_probe.py), [`ctle_v2b_analysis.py`](../../src/serdes_sim/ctle_v2b_analysis.py) |
 | Physics selector | — | [`ctle_physics_v2.py`](../../src/serdes_sim/ctle_physics_v2.py) |
 | Stage 2 labels and test | — | [`ctle_v2_validation_labels.py`](../../src/serdes_sim/ctle_v2_validation_labels.py), [`ctle_v2_selector.py`](../../src/serdes_sim/ctle_v2_selector.py), with [`ctle_v2_checkpoint.py`](../../src/serdes_sim/ctle_v2_checkpoint.py) for long runs |
+| Stage 3 fast evaluator and test | — | [`ctle_fast_v2.py`](../../src/serdes_sim/ctle_fast_v2.py), [`ctle_v2_fast_diagnostic.py`](../../src/serdes_sim/ctle_v2_fast_diagnostic.py) |
 | Model training | [`ctle_ranker.py`](../../src/serdes_sim/ctle_ranker.py) | Stage 5 |
 | Policy and test | [`ctle_test_eval.py`](../../src/serdes_sim/ctle_test_eval.py) | Stages 6 and 7 |
 

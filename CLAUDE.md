@@ -31,6 +31,8 @@ and the design docs.
   | `ctle_v2_validation_labels.py` | Stage 2 labels: `continuous` (Latin hypercube) and `stress-drift` families, Stage 1b layout |
   | `ctle_v2_selector.py` | Stage 2 diagnostic and gate: the selector against the labels |
   | `ctle_v2_checkpoint.py` | Checkpoints of long runs: one file per finished task, `--resume` |
+  | `ctle_fast_v2.py` | Stage 3 fast evaluator: 256 settle + 2,000 LS training + 8,000 measured symbols, a new seed per measurement, symbol accounting, fast search |
+  | `ctle_v2_fast_diagnostic.py` | Stage 3 diagnostic and gate (plan §9.1): fast against full-repeat choices, fast-check study, calibration, `--resume` |
 
 - Read these first, all in `docs/design_doc/`:
   - `ML_EQUALIZER_V2_PLAN.md`
@@ -139,9 +141,8 @@ and the design docs.
 - Claude edits on Windows (PowerShell). The user runs long jobs in WSL with its
   own `.venv` (`python3 -m ...`); see "Environment setup" in
   `ML_EQUALIZER_COMMANDS.md`.
-- Full suite: `python -m pytest -q`. It takes 7–8 minutes; on 2026-12-31
-  (with the Stage 2 modules, checkpoints and figure) the result was 541 passed,
-  1 skipped.
+- Full suite: `python -m pytest -q`. It takes 8–10 minutes; on 2026-12-31
+  (with the Stage 3 modules) the result was 582 passed, 1 skipped.
 - Windows quirks:
   - run scripts that print non-ASCII text with `python -X utf8`;
   - `pandas` is not installed;
@@ -186,7 +187,11 @@ data loss. The recipe, now "Long runs" in the commands doc:
   8 threads (i7-8550U) and 16 GB of RAM, and VS Code uses about 5 GB of
   that. The Stage 2 label tasks took about 6 minutes per task and worker
   with 6 workers (7 workers were no faster); the first estimate of
-  1.5–2.5 hours was about half the real time.
+  1.5–2.5 hours was about half the real time. The Stage 3 run went the
+  other way: estimated at 2.5 hours from the label run's time per
+  evaluation, it took 67 minutes. Base an estimate on the tool's own
+  `--quick` task times, scaled by draws, tasks and workers (its quick run's
+  16.5 s per task and draw predicted about 1 hour).
 - **When the user says "it's stuck", check the facts first** (read-only,
   PowerShell):
   - the log's last write time;
@@ -228,15 +233,35 @@ data loss. The recipe, now "Long runs" in the commands doc:
     (`ML_EQUALIZER_ALGORITHM_AND_MODEL.md` is tracked since Stage 2, at the
     user's request; keep it updated like the other docs.)
 
-## Status snapshot (2026-12-31)
+## Status snapshot (2027-01-01)
 
 **Merged.** Stage 1a (PR #6), then the Stage 1a analysis tool and the range
 probe (PR #7), then Stage 1b with its analysis, doc rewrites and README
-figure (PR #8, squash 97eaf37).
+figure (PR #8, squash 97eaf37), then Stage 2 with its runs and checkpoints
+(PR #9, squash 431620d).
 
-**Stage 2 done, awaiting merge** on branch `v2-stage2-physics-selector`: the
-code, the checkpoints, both runs, the analysis and the docs are committed.
-Next: Stage 3 (fast evaluator) on a new branch after the squash merge.
+**Stage 3 done** on branch `v2-stage3-fast-evaluator` (pre-registration
+22868cc, code 0012c7a, results recorded after the run). The user's run
+(`data/ml_equalizer/v2-stage3-fast`, 416 tasks, 67 minutes) **failed the
+gate**, recorded as pre-registered; the evaluator is not changed:
+
+| | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| `top5` added regret (gate ≤ 0.05 dB) | 0.029 | 0.025 | 0.026 | 0.029 |
+| `search` added regret | 0.069 | 0.071 | 0.081 | 0.059 |
+| Physics top 1 / fast search / long search, mean regret (dB) | 0.024 / 0.120 / 0.050 | 0.037 / 0.084 / 0.014 | 0.035 / 0.085 / 0.005 | 0.060 / 0.189 / 0.130 |
+
+- One fast try (8,000 measured symbols) has 0.12–0.14 dB of error near the
+  best candidates (0.20–0.28 dB in `stress-drift`); the search's pick among
+  about 114 tries costs 0.06–0.07 dB. Physics uses about 65× fewer symbols
+  than the fast search (about 41× with one fast check).
+- Fast checks do not improve the physics pick (slightly worse for P1–P3),
+  so K = 1 is recommended. NLMS for P4 reads 1.7 dB low; LS stays.
+- The user's wording rules: never single out one family's number chosen
+  after seeing the data (the gate is per profile over all 80 scenarios).
+
+**Next: the Stage 5 ML gate** (plan §9.1, item 6), before Stage 4, on its
+own branch: baud-rate physics (A, B, C; no A/2) on the existing labels.
 
 **Results so far** (mean oracle headroom over `ctle-S0-L2-M2-H2`):
 
@@ -262,7 +287,8 @@ profile):
 | Physics, best of its top 5 | 0.009 | 0.019 | 0.020 | 0.030 |
 | Coarse-to-fine (about 110 measurements, about 11M symbols) | 0.050 | 0.012 | 0.004 | 0.124 |
 
-- 17,600 acquisition symbols, about 600× fewer than coarse-to-fine. Physics
+- 17,600 acquisition symbols, about 600× fewer than the long coarse-to-fine
+  search (100,000 symbols per try; Stage 3 measures the fast search). Physics
   beats it for P4 (5 against 22 scenarios above 0.2 dB) and for P1.
 - The oracle's regret is below 0.003 dB: the error is in the estimates,
   chiefly the noise split (strong σ_HF is taken for input noise; P4 at 28 dB
