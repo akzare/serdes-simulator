@@ -44,6 +44,9 @@
 - The run (416 tasks) took 67 minutes with 6 workers, against an estimate of 2.5 hours.
 - `ctle_v2_fast_diagnostic`: the report's fast-check verdict now names its rule ("measured rule, the pre-registered verdict") and states the combined rule's result next to it (`combined_helps` in `summary.json`). Text only: no number changes.
 
+**ML equalizer V2, Stage 5 ML gate: pre-registration (2027-01-01)**
+- `docs/design_doc/ML_EQUALIZER_V2_PLAN.md` §9.2: the gate, frozen before any Stage 5 run. Opponent: baud-rate physics (A, B and C; no A/2) with a joint fit of A's half-UI samples from B's and C's pulses, priors from 64 new links outside the 80, 17,592 symbols (13,200 also reported), the 0.1 dB limit per profile, and the decision for each outcome.
+
 **Documentation (Stage 3)**
 - `ML_EQUALIZER_BENCHMARK_3STAGE_V2.md`: the Stage 3 fast evaluator, its symbol accounting and the diagnostic; Stage 3 commands in `ML_EQUALIZER_COMMANDS.md` (the long-run recipe, with `--resume`).
 - The Stage 3 result in the benchmark document, the plan (§9.1), the commands document, the proposal, the algorithm note (new section 8.5) and the README (a Stage 3 section; "600 times" now refers to the long search, and the headline compares physics with the measured fast search: about 65× fewer symbols before the choice, about 41× with one fast check).
