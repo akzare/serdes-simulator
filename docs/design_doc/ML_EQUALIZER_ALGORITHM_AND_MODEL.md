@@ -4,8 +4,10 @@
 (Stages 1a and 1b) and the physics selector (Stage 2) are done: the Stage 2
 gate passed for all four receiver profiles. The Stage 3 gate failed: a fast
 measurement checks the physics top 5 well enough, but a fast search does not
-match the long search (section 8.5). The ML gate (Stage 5) is next.
-Everything here is a software simulation, not measured hardware.
+match the long search (section 8.5). The ML gate (Stage 5) closed every
+profile: baud-rate physics, without A/2, chose with a mean regret of
+0.028–0.083 dB, so ML stops (section 8.6). Everything here is a software
+simulation, not measured hardware.
 
 ## 1. The problem
 
@@ -490,9 +492,17 @@ Settings frozen in plan §9.1 before any Stage 3 run (module `ctle_fast_v2`):
 
 ### 6.4 ML: a small correction on top of physics (Stage 5)
 
+> **Result (2027-01-01): not needed.** The gate closed every profile:
+> baud-rate physics chose with a mean regret of 0.028–0.083 dB (limit
+> 0.1 dB; section 8.6). The plan's claim, that physics without A/2 cannot
+> see aliasing or each candidate's sampling phase, is corrected: B and C
+> carry A's half-UI samples through their known responses, and the joint
+> fit recovers them and the lock offsets. The design below is kept as
+> planned; it is not built.
+
 *Baud-rate physics* uses settings A, B and C only; *half-UI physics* also
-uses A/2. Without A/2, physics cannot see aliasing or each candidate's
-sampling phase. ML learns that missing part:
+uses A/2. The plan expected physics without A/2 to miss aliasing and each
+candidate's sampling phase, and ML to learn that missing part:
 
 ```text
 predicted SNR(c) = baud-rate physics SNR(c) + f(x, c)
@@ -512,6 +522,12 @@ flowchart LR
 - **Gate first:** if baud-rate physics already has mean regret below 0.1 dB
   on validation, stop: no ML. Stage 2 measured half-UI physics (with A/2) at
   0.024–0.060 dB; baud-rate physics is measured in Stage 5.
+- **The gate's opponent** (plan §9.2; run on 2027-01-01, section 8.6) is the strongest
+  baud-rate physics, not A alone. B and C see the band near Nyquist through
+  their known responses relative to A (H_B/H_A and H_C/H_A), so A's half-UI
+  samples are solved jointly from B's and C's pulses, with a prior from 64
+  links outside the validation set. It closed every profile, so the claim
+  above (no aliasing without A/2) is corrected.
 - **Success test (H_ML):** on held-out channel families, ML closes at least
   80% of the regret gap between baud-rate physics and half-UI physics, with
   the same number of measurements.
@@ -773,6 +789,39 @@ The gate failed as pre-registered, and the evaluator is not changed. A fast
 measurement is good enough to check the physics top 5, but the fast search
 is not a stand-in for the long search; it stays the measured, realistic
 baseline. The run took 67 minutes on the 4-core laptop (6 workers).
+
+### 8.6 Stage 5: no room for ML
+
+The ML gate (plan §9.2) ran baud-rate physics, without A/2, on the same
+80 validation scenarios and their stored labels. ML stays open for a
+profile only if its mean regret is at least 0.1 dB or a choice is invalid.
+
+| Design | Symbols | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|---|
+| **Baud-rate (A, B, C; joint fit)** | 17,592 | **0.028** | **0.047** | **0.048** | **0.083** |
+| Baud-rate, shorter records | 13,200 | 0.031 | 0.031 | 0.032 | 0.081 |
+| A only (the prior's conditional mean) | 17,592 | 0.269 | 0.292 | 0.381 | 0.106 |
+| Four-setting (Stage 2, with A/2) | 17,600 | 0.024 | 0.037 | 0.035 | 0.060 |
+
+Mean regret in dB. **Findings:**
+
+| Finding | Numbers | What it means |
+|---|---|---|
+| ML is closed for every profile | 95% intervals: P1 0.018–0.038, P2 0.033–0.061, P3 0.033–0.062, P4 0.059–0.108 dB; no invalid choice | Stop ML: no Stage 4 training set; go to the fallback (Stage 6) and the fresh holdout (Stage 7) |
+| A/2 is worth little | Paired gap to four-setting 0.004 / 0.010 / 0.013 / 0.023 dB; the intervals of P3 (0.0004–0.026) and P4 (0.001–0.045) just exclude 0 | A receiver that cannot sample at A/2 loses at most a few hundredths of a dB |
+| B and C carry the aliasing information | Half-UI error (median, over A's cursor squared): joint fit 1.0e-3 (MM) and 1.7e-3 (BB); A only 1.7e-2 and 1.1e-2; A/2 fit 7.6e-5 | The joint fit removes most of the error that A alone leaves |
+| The lock offsets are found | Mean offset error, B / C: MM 0.011 / 0.015 UI, BB 0.005 / 0.007 UI (one lock step is 0.016 UI) | Within one lock step on average |
+| Bad cases | p95 0.095 / 0.197 / 0.187 / 0.272 dB; above 0.2 dB: 1 / 3 / 4 / 9 of 80 (four-setting 1 / 2 / 1 / 5); one P4 scenario above 0.5 dB | Close to four-setting, a little worse for P4 |
+| Pass or fail at 11 dB | 2 verdict changes in 234 cases that can pass, both P4 (four-setting: 1) | The choice rarely decides pass or fail |
+| Shorter records do as well | 13,200 symbols: 0.031–0.081 dB | The record length is not the limit |
+| The check passed | Four-setting repeated all 320 Stage 2 choices | The same code path as Stage 2 |
+
+The probe before the gate (24 new continuous links, seed 7300, scored
+against the oracle) gave 0.025 / 0.039 / 0.028 / 0.052 dB for baud-rate, so
+the frozen settings were not changed. The gate ran 67 minutes on the
+4-core laptop (6 workers). Still open: P4 misses the plan's quality bar
+(§8) with either design, so a longer acquisition for P4 is the next step
+to pre-register.
 
 ## 9. Files
 

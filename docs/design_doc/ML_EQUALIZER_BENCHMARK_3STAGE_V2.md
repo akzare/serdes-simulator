@@ -1,10 +1,10 @@
-# Three-stage CTLE benchmark V2 (Stages 1a to 3)
+# Three-stage CTLE benchmark V2 (Stages 1a to 3, Stage 5 gate)
 
 ## Status and scope
 
 This document defines two benchmark profiles of the
 [V2 plan](ML_EQUALIZER_V2_PLAN.md), the Stage 2 physics selector that is
-scored on them, and the Stage 3 fast evaluator:
+scored on them, the Stage 3 fast evaluator and the Stage 5 ML gate:
 
 | Profile | Stage | Content |
 |---|---|---|
@@ -22,6 +22,12 @@ candidate the way a receiver could: briefly, and with new noise each time
 gate were fixed before any run (plan §9.1). On 2027-01-01 the gate failed:
 the top-5 check passed, the fast search did not
 ([result](#result-2027-01-01)).
+
+Stage 5 adds no benchmark profile. Its gate runs physics without the A/2
+record (A, B and C only) against the stored labels, to see whether ML has
+any room ([Stage 5](#stage-5-ml-gate-baud-rate-physics-v2-baud-rate-selector-v1)).
+Its settings and gate were fixed before any run (plan §9.2). It has not run
+yet.
 
 Stage 1a changes the receiver model of
 [benchmark V1](ML_EQUALIZER_BENCHMARK_3STAGE_V1.md) where the
@@ -46,9 +52,12 @@ lives in new modules:
 | `serdes_sim.ctle_physics_v2` | Stage 2 physics selector: reference acquisition, pulse and noise fits, figure of merit, oracle |
 | `serdes_sim.ctle_v2_validation_labels` | Stage 2 validation labels: two more scenario families, measured with the Stage 1b benchmark |
 | `serdes_sim.ctle_v2_selector` | Stage 2 diagnostic and gate: the selector against the labels |
-| `serdes_sim.ctle_v2_checkpoint` | Checkpoints of the long Stage 2 and Stage 3 runs: one file per finished task, `--resume` |
+| `serdes_sim.ctle_v2_checkpoint` | Checkpoints of the long Stage 2, 3 and 5 runs: one file per finished task, `--resume` |
 | `serdes_sim.ctle_fast_v2` | Stage 3 fast evaluator: a short measurement with its own random streams, its symbol count, the fast search |
 | `serdes_sim.ctle_v2_fast_diagnostic` | Stage 3 diagnostic and gate: fast choices against full-evaluator choices |
+| `serdes_sim.ctle_physics_baud_v2` | Stage 5 baud-rate physics: the joint fit of A's half-UI samples, its priors, the selector without A/2 |
+| `serdes_sim.ctle_v2_ml_gate` | Stage 5 ML gate: baud-rate physics against the labels |
+| `serdes_sim.ctle_v2_baud_rate_probe` | Stage 5 probe: the gate's designs on new links, scored by the oracle |
 
 Like V1, every block is a behavioral, linear model. None of it is a
 transistor-level design, a device codebook or a CMIS compliance test.
@@ -625,7 +634,7 @@ out), coarse-to-fine against the plan's quality bar, and the extended-minus-base
 changes. The sections and commands are in
 [ML_EQUALIZER_COMMANDS.md](ML_EQUALIZER_COMMANDS.md).
 
-`python examples/ml_results_figure.py` draws the README figure from the same
+`python examples/ml_results_figure.py` draws the figure in `docs/RESULTS.md` from the same
 analysis: the gate's headroom per profile and catalog, and the mean regret of
 the reference CTLE, the leave-one-out constant and loss table, and
 coarse-to-fine, all in the `extended` family. With `--selector`, it adds the
@@ -1010,6 +1019,182 @@ Mean regret of each way of choosing, over the 80 scenarios (dB):
 What this means: a short measurement is good enough to check the physics
 top 5, but a fast search is not a stand-in for the long search. It stays the
 measured, realistic baseline.
+
+## Stage 5 ML gate: baud-rate physics (`v2-baud-rate-selector-v1`)
+
+The Stage 2 selector records A twice: at its lock and half a UI later (A/2).
+Together they give A's pulse every half UI, which shows what the CTLE does
+near Nyquist. Without A/2, a receiver sees one sample per UI, and the plan
+said physics could not see that band. ML was kept for this gap. Stage 5 tests
+the claim before any ML data is made: the strongest physics that records
+one sample per UI, against the stored labels. Everything was fixed in
+[plan §9.2](ML_EQUALIZER_V2_PLAN.md#92-stage-5-ml-gate-pre-registration-frozen-2027-01-01-before-any-stage-5-run)
+before any run.
+
+| Word | Meaning |
+|---|---|
+| Baud-rate physics | The selector without A/2: it records A, B and C only, one sample per UI each |
+| T/2 pulse | A's pulse every half UI, 410 samples. The even ones are A's fitted pulse; the odd ones (the half-UI samples) are unknown |
+| Lock offset | The lock instant of B (or C) minus that of A, in T/2 samples |
+| Prior links | 64 new continuous links (seed 9100, `prior-01` to `prior-64`), outside the 80 validation scenarios |
+
+```mermaid
+flowchart LR
+    ACQ["Records A, B, C<br/>17,592 symbols"] --> FIT["Pulse fits, RLM<br/>(Stage 2 code)"]
+    FIT --> JF["Joint fit: A's half-UI samples<br/>and the B, C lock offsets"]
+    PRI["Prior from 64 links<br/>outside the 80"] --> JF
+    JF --> T2["A's T/2 pulse"]
+    T2 --> REST["Transfer, lock, noise split,<br/>figure of merit (Stage 2 code)"]
+    FIT --> REST
+    REST --> CH["Chosen CTLE"]
+```
+
+### The joint fit
+
+B's and C's CTLE responses relative to A are known (the nominal ratios
+H_B/H_A and H_C/H_A). They shape the band near Nyquist differently from A,
+so the UI samples of B and C carry information about A's half-UI samples.
+Module `ctle_physics_baud_v2` solves for them:
+
+```
+cost(o, t_B, t_C) = Σ_r Σ_j (b_r[j] − (S_r(t_r) x)[j])² / v_r[j]      data: B and C
+                  + λ · (x/s)ᵀ Q (x/s)                                  prior on the pulse
+                  + Σ_r ((t_r − μ_r) / σ_r)²                            prior on the offsets
+```
+
+| Term | Meaning |
+|---|---|
+| x | A's T/2 pulse: A's fitted pulse (even samples) and the unknowns o (odd samples); s is A's fitted cursor |
+| b_r | The fitted pulse of B or C: its explicit taps only, cursor −4 to +40 UI (45 taps) |
+| S_r(t) | x filtered by the ratio of r and sampled once per UI, t T/2 samples after A's lock: S[j, m] = g[(2j − m) mod 1024], g = IFFT(ratio × e^(2πi k t / 1024)), Nyquist bin zeroed |
+| v_r[j] | Variance per tap: r's fit noise, plus A's fit noise carried through S, plus the model error of r. A setting's fit noise is its residual variance / (recorded samples × mean level power) |
+| Q, λ | The Gaussian precision of the prior spectrum (circulant), restricted to the pulse window; λ is its scale |
+| μ_r, σ_r | The offset prior of the clock rule |
+
+- **Half-UI samples.** For given offsets, o has a closed form (a 205 × 205
+  linear system).
+- **Offsets.** They are searched on the lock grid (1/64 UI):
+  - a coarse grid in 1/16-UI steps within 4σ of μ (at least one step to each
+    side);
+  - then every 1/64-UI point within 1/16 UI of the best coarse pair.
+
+  The pair with the lowest cost wins (the first one on a tie). That is
+  (2R_B + 1)(2R_C + 1) + 81 solves, with R = max(1, ⌈4σ / (1/16 UI)⌉).
+- **A-only** (the weak baseline): the same records, but o is the prior's
+  conditional mean given A's fit. B and C then serve the noise split only.
+- **Everything else is the Stage 2 code:** the pulse fits, RLM, noise split,
+  transfer, lock and figure of merit. `SelectorSettings(half_ui_reference=False)`
+  drops the A/2 record. The default (`True`) is the Stage 2 selector, bit
+  for bit.
+
+### Priors
+
+Computed per clock rule from the simulator's noise-free truth of the prior
+links, once per run, and written to `prior.json`:
+
+| Prior | From the prior links |
+|---|---|
+| Spectrum | Mean of \|FFT₁₀₂₄(x / cursor)\|² of A's true T/2 pulse, floored at 10⁻⁶ of its maximum |
+| Scale λ | Maximum likelihood: 205 / the mean of (o − ô)ᵀ Q_oo (o − ô), with ô the conditional mean given the UI samples |
+| Offsets μ, σ | Mean and standard deviation of the true lock offsets of B and of C; σ at least one lock step (1/64 UI) |
+| Model error | Mean squared misfit per explicit tap of the true B (or C) pulse against the transferred true T/2 pulse, over A's cursor squared |
+
+The continuous family has no reflections, TX FFE or PVT corner, so the
+stress-drift scenarios that have them see the prior out of family.
+
+### Designs and gate
+
+| Design | Records | Symbols | Role |
+|---|---|---|---|
+| `baud-rate` | A, B, C; 4 rounds × 3 × (100 settle + 1,366) | 17,592 | Decides the gate |
+| `baud-rate-13200` | A, B, C; 4 × 3 × (100 + 1,000) | 13,200 | Reported |
+| `a-only` | The `baud-rate` records | 17,592 | Weak baseline, reported |
+| `four-setting` | Stage 2: A, A/2, B, C; 4 × 4 × (100 + 1,000) | 17,600 | Reference; must reproduce the Stage 2 run's choices |
+
+**Gate.** Per profile, over the 80 validation scenarios and the stored
+labels: ML stays open if the `baud-rate` design's mean regret is at least
+0.1 dB, or if one of its choices has an invalid label. Otherwise ML is
+closed for that profile. Every profile closed means: stop ML.
+
+**Reported, not deciding:** p95 and maximum, scenarios above 0.2 and 0.5 dB,
+each family, 95% t-intervals over scenarios, the paired gap to
+`four-setting` (what A/2 is worth), top-5 regret, and, from the truth, the
+errors of the fitted offsets and of the half-UI samples.
+
+### Diagnostic (`v2-stage5-ml-gate-v1`)
+
+`python -m serdes_sim.ctle_v2_ml_gate` reads the Stage 1b run and the Stage 2
+labels, builds the prior from the prior links, and runs the four designs on
+every validation scenario. `--check-selector` compares the `four-setting`
+choices with the Stage 2 selector run (the selector is deterministic, so
+all must match).
+
+| File | Content |
+|---|---|
+| `report.md` | The gate and its decision, every design per profile and family, the estimates against the truth, the prior, the Stage 2 check |
+| `summary.json` | Every number in the report, plus the worker time per scenario |
+| `choices.csv` | One row per profile, scenario and design: the choice, its regret, top-5 regret, the gap to `four-setting`, rank correlation, bias, lock error, half-UI and offset errors |
+| `prior.json` | The prior: spectra, λ, offsets (T/2 samples and UI), model errors, the prior link IDs |
+| `manifest.json` | Versions, label runs, the designs and their symbols, the prior's summary, the gate |
+
+Each finished scenario is kept in `<output>.checkpoint/`
+([checkpoints](#checkpoints-and-resume)).
+
+### Probe (`v2-baud-rate-probe-v1`)
+
+`python -m serdes_sim.ctle_v2_baud_rate_probe` runs the same four designs on
+new continuous links (seed 7300, `probe-01`, ...) and scores each choice
+against the oracle (the figure of merit with the true pulses and noise). It
+needs no labels, so it can run on links the gate never sees. It refuses
+links whose seeds belong to the validation, calibration or prior links.
+
+- Regret here is the estimation error only. The figure of merit's own model
+  error (below 0.003 dB in Stage 2) is not in it.
+- `--scales 1,2,4` also runs every design with 2× and 4× longer records
+  (`four-setting-x2`, ...), for the later P4 step.
+- Outputs: `probe.csv` (one row per profile, link and design), `prior.json`,
+  `manifest.json`, `summary.json` and `report.md`; checkpoints as above.
+
+It rewrites a rough probe by the user on the production code. It differs
+in four ways:
+
+- the prior's scale λ is fitted (the rough probe used 1; on 16 outside
+  links the fit gave 547 for Mueller–Müller and 574 for bang-bang);
+- the variances use each setting's own counts and levels, A's noise and a
+  measured model error;
+- the priors are per clock rule;
+- the half-UI error is scored against the noise-free truth, not the A/2
+  fit.
+
+### Run time
+
+On the 4-core, 8-thread laptop with 6 workers (2027-01-01):
+
+| Run | Tasks | Time | Per task (mean / median / max) |
+|---|---|---|---|
+| Probe | 24 links | 21 minutes | 301 / 218 / 703 s |
+| Gate | 80 scenarios | 67 minutes | 295 / 171 / 1,181 s |
+
+Each worker first builds the catalog's noise model (about 2 minutes, once).
+
+### Result (2027-01-01)
+
+**Every profile closed: stop ML** (plan §9.2, with the full table).
+
+| | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| `baud-rate` mean regret (dB) | 0.028 | 0.047 | 0.048 | 0.083 |
+| 95% interval | 0.018–0.038 | 0.033–0.061 | 0.033–0.062 | 0.059–0.108 |
+| Paired gap to `four-setting` | 0.004 | 0.010 | 0.013 | 0.023 |
+| `a-only` | 0.269 | 0.292 | 0.381 | 0.106 |
+
+- No choice had an invalid label; `four-setting` repeated the Stage 2 run
+  in 320 of 320 choices.
+- The joint fit's half-UI error (median, over A's cursor squared) is
+  1.0e-3 (MM) and 1.7e-3 (BB), against 1.7e-2 and 1.1e-2 for `a-only`; its
+  mean offset errors are within one lock step (0.005–0.015 UI).
+- The probe (24 links, oracle-scored) gave 0.025 / 0.039 / 0.028 / 0.052 dB
+  for `baud-rate`; the frozen settings were not changed.
 
 ## Out of scope
 

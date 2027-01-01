@@ -19,7 +19,9 @@ Steps (each has its own function below):
      (``ctle-S0-L-2-M-2-H2``).
 
    Interleaving makes every setting see the same slowly drifting crosstalk
-   phases, so their noise records can be compared.
+   phases, so their noise records can be compared. With
+   ``half_ui_reference=False`` the A/2 setting is left out: that is the
+   baud-rate physics of the Stage 5 ML gate (``ctle_physics_baud_v2``).
 2. **Pulse fit** (``fit_pulse``): least squares on the known pattern; explicit
    taps from -4 to +40 UI around the cursor, plus a sum of exponentials for the
    tail out to +200 UI.
@@ -131,6 +133,9 @@ class SelectorSettings:
     Acquisition: every round visits A, A/2, B and C (the noise references in
     their given order) once; each visit discards settle_symbols samples, then
     records segment_symbols samples. segments_per_setting rounds are made.
+    With half_ui_reference=False the rounds visit A and the noise references
+    only (baud-rate physics, see ctle_physics_baud_v2); run_selector then
+    refuses the acquisition, because it needs A/2.
     """
 
     reference_id: str = REFERENCE_A_ID  # the reference CTLE A
@@ -145,8 +150,12 @@ class SelectorSettings:
     noise_lags: int = 4  # residual autocorrelation lags used by the noise split (0 .. noise_lags-1)
     noise_sources: tuple[str, ...] = NOISE_SOURCES  # noise shapes in the split
     transfer_fft_size: int = 1024  # FFT length of the T/2 transfer (T/2 samples, 512 UI)
+    half_ui_reference: bool = True  # record A/2 (half a UI after A's lock); False: A and the noise references only
 
     def __post_init__(self) -> None:
+        # The A/2 switch must be a real bool (1 or "yes" would hide a typo).
+        if not isinstance(self.half_ui_reference, (bool, np.bool_)):
+            raise ValueError("half_ui_reference must be True or False")
         # Integers must be real integers: True and False are rejected.
         integers = {
             "segments_per_setting": self.segments_per_setting,
@@ -202,6 +211,8 @@ class SelectorSettings:
         object.__setattr__(self, "tail_time_constants_ui", tuple(float(value) for value in constants))
         object.__setattr__(self, "noise_reference_ids", references)
         object.__setattr__(self, "noise_sources", sources)
+        # A plain bool (numpy's bool_ would also be accepted above).
+        object.__setattr__(self, "half_ui_reference", bool(self.half_ui_reference))
 
 
 @dataclass(frozen=True)
@@ -217,13 +228,14 @@ def reference_settings(settings: SelectorSettings, resolution: int) -> tuple[Ref
     """The settings visited in every acquisition round, in order: A, A/2, then the noise references.
 
     resolution is the fine timing grid in steps per UI (64), so half a UI is
-    resolution // 2 steps.
+    resolution // 2 steps. Without the half-UI reference the order is A, then
+    the noise references.
     """
-    # A at its lock, and A half a UI later (the T/2 sample).
-    items = [
-        ReferenceSetting(SETTING_A, settings.reference_id, 0),
-        ReferenceSetting(SETTING_A_HALF, settings.reference_id, resolution // 2),
-    ]
+    # A at its lock.
+    items = [ReferenceSetting(SETTING_A, settings.reference_id, 0)]
+    # A half a UI later (the T/2 sample), unless this is baud-rate physics.
+    if settings.half_ui_reference:
+        items.append(ReferenceSetting(SETTING_A_HALF, settings.reference_id, resolution // 2))
     # The noise references B and C at their own locks.
     for name, candidate_id in zip((SETTING_B, SETTING_C, "D"), settings.noise_reference_ids):
         items.append(ReferenceSetting(name, candidate_id, 0))
@@ -232,8 +244,8 @@ def reference_settings(settings: SelectorSettings, resolution: int) -> tuple[Ref
 
 def acquisition_symbols(settings: SelectorSettings) -> int:
     """Length of one reference acquisition in symbols (settles included): its acquisition cost."""
-    # Settings visited per round: A, A/2 and every noise reference.
-    n_settings = 2 + len(settings.noise_reference_ids)
+    # Settings visited per round: A, A/2 (if recorded) and every noise reference.
+    n_settings = (2 if settings.half_ui_reference else 1) + len(settings.noise_reference_ids)
     # Every visit settles, then records one segment.
     return settings.segments_per_setting * n_settings * (settings.settle_symbols + settings.segment_symbols)
 
@@ -1059,6 +1071,9 @@ def run_selector(
     settings: SelectorSettings,
 ) -> SelectorPrediction:
     """Predict every candidate's eye SNR from one reference acquisition and choose the best."""
+    # This selector builds the T/2 pulse from the A/2 record; baud-rate physics has its own selector.
+    if not settings.half_ui_reference:
+        raise ValueError("run_selector needs the A/2 record; use ctle_physics_baud_v2.run_baud_rate_selector")
     cursor = config.pulse_pre
     resolution = config.timing_resolution
     # The acquisition and the model must use the same reference CTLEs, in the same order.
@@ -1226,7 +1241,7 @@ def operation_count(
     explicit = config.pulse_pre + 1 + settings.explicit_post_ui  # explicit taps of the pulse fit (45)
     parameters = explicit + len(settings.tail_time_constants_ui)  # fitted coefficients per setting (48)
     recorded = settings.segments_per_setting * settings.segment_symbols  # recorded samples per setting (4000)
-    n_settings = 2 + len(settings.noise_reference_ids)  # A, A/2 and the noise references
+    n_settings = (2 if settings.half_ui_reference else 1) + len(settings.noise_reference_ids)  # A, A/2 (if recorded), noise references
     n_phase0 = 1 + len(settings.noise_reference_ids)  # settings sampled at their lock (RLM and noise split)
     fft = int(2 * settings.transfer_fft_size * np.log2(settings.transfer_fft_size))  # one real FFT
     bins = settings.transfer_fft_size // 2 + 1  # real-FFT bins

@@ -2,7 +2,10 @@
 
 Dec 29, 2026 · revision 3 (after review and reference study) · simulator-only;
 no hardware claim. Dec 31, 2026: Stage 3 pre-registration and roadmap change
-added (§9, §9.1). Jan 1, 2027: Stage 3 result recorded (§9.1).
+added (§9, §9.1). Jan 1, 2027: Stage 3 result recorded (§9.1); Stage 5 ML gate
+pre-registered (§9.2). Jan 1, 2027: Stage 5 result recorded (§9.2): ML is
+closed for every profile, and the aliasing claim of §1, §5.2 and §5.5 is
+corrected.
 
 Revision 3 keeps the review response of revision 2 and adds what the reference
 documents in this folder change (§3.6–3.7, §5, §7). The code audit is in
@@ -25,6 +28,13 @@ in §11.
    repository simulates. The claim becomes: *a learned correction lets a
    baud-rate receiver match a receiver that takes an extra fractional-phase
    measurement.*
+
+   **Corrected by the Stage 5 gate (Jan 1, 2027; §9.2).** Physics without the half-UI observation can see
+   both. B and C, whose responses relative to A are known, carry A's
+   half-UI samples, and a joint fit recovers them and the lock offsets.
+   On the 80 validation scenarios it chose with a mean regret of
+   0.028–0.083 dB (limit 0.1 dB), so ML is closed for every profile. The
+   1.3 dB gap above was that of one baud-rate observation (A alone).
 4. **The v1 degeneracy is partly a catalog artifact.** The repository's three
    CTLE stages all sit between 0.07 and 0.42 cycles/UI, so they overlap, and
    one corner wins 54 of 72 test scenarios. In the published designs the three
@@ -241,6 +251,11 @@ only if its phase interpolator can be offset by half a UI during acquisition.
 Without burst 2, the receiver is in Track B (§5.5). Burst 2 is charged in the
 acquisition cost either way.
 
+**Corrected by the Stage 5 gate (Jan 1, 2027; §9.2).** A receiver without burst 2 needs no learned correction:
+baud-rate physics (A, B and C, with a joint fit of A's half-UI samples)
+chose with a mean regret of 0.028–0.083 dB, against 0.024–0.060 dB with
+burst 2.
+
 ### 5.3 Physics selector (V2.0)
 
 - LS pulse estimate over −4..+40 UI, plus the tail: either a longer window
@@ -274,6 +289,11 @@ and never used for selection.
 Stage 3 chose LS on 2,000 symbols; its frozen settings are in §9.1.
 
 ### 5.5 ML (V2.1 and later): a residual on baud-rate physics
+
+**Corrected by the Stage 5 gate (Jan 1, 2027; §9.2).** Baud-rate physics has a mean regret below 0.1 dB for
+every profile, so Track B is not built, and baud-rate aliasing (item 1 of
+the list below) is not a physical weakness of the selector. The text below
+is the plan as written before the gate.
 
 - **Track B (baud-rate-only receiver).** SNR̂(c) = SNR_phys,baud(c) + f_θ(x, c).
   - Model: one small MLP (2 × 32).
@@ -421,7 +441,7 @@ sufficient", and it is published as such.
 | 1b | Rest of §5.1: fractional reflections and notches, TX presets and RLM, σ_HF, TX noise, aggressor frequency offset, jitter, PVT | Stage 1a diagnostic rerun on the extended profile; the gate still holds |
 | 2 | Physics selector V2.0 (§5.2–5.3), including the tail model, against real labels | Mean top-1 regret ≤ 0.1 dB on validation families; split conditioning reported |
 | 3 | Fast evaluator with independent streams; fast-versus-full consistency: rank ρ, top-K overlap, full-evaluator regret of the fast choice, flip rate, all compared with full-versus-full repeats. Pre-registration: §9.1 | Fast evaluation adds ≤ 0.05 dB mean regret, for both tasks of §9.1. **Failed (2027-01-01):** top 5 passed, the fast search did not |
-| 5 (gate only) | **ML headroom gate, run right after Stage 3** (§9.1, item 6): baud-rate physics (A, B, C, no A/2) on the existing labels | Baud-rate physics mean regret ≥ 0.1 dB on validation for a profile, otherwise stop ML for it |
+| 5 (gate only) | **ML headroom gate, run right after Stage 3** (§9.1, item 6): baud-rate physics (A, B, C, no A/2) on the existing labels. Pre-registration: §9.2 | Baud-rate physics mean regret ≥ 0.1 dB on validation for a profile, otherwise stop ML for it |
 | 4 | Dataset v2: stress matrix (§7). Only for the profiles the gate left open | Manifest, leakage checks, factor-correlation report |
 | 5 | V2.1: one residual MLP, for those profiles | Exit: H_ML met on validation |
 | 6 | V2.2 consistency fallback; V2.3 ensemble only if needed | Fallback and failure rates on validation |
@@ -543,6 +563,161 @@ evaluator is not changed.
   the cost bar (§8, item 2). Physics uses about 65 times fewer symbols before
   the choice, about 41 times fewer including one fast check.
 - Details: [benchmark V2, Stage 3 result](ML_EQUALIZER_BENCHMARK_3STAGE_V2.md#result-2027-01-01).
+
+### 9.2 Stage 5 ML gate pre-registration (frozen 2027-01-01, before any Stage 5 run)
+
+Fixed in the first commit of the Stage 5 branch. No Stage 5 data existed
+then. A rough probe by the user, on 24 new continuous links outside the 80
+validation scenarios, suggested the design.
+
+**Words used below**
+
+| Word | Meaning |
+|---|---|
+| Baud-rate physics | The physics selector without A/2: it records settings A, B and C only, one sample per UI each |
+| T/2 pulse | A's pulse every half UI: its UI samples (the A fit) and the half-UI samples between them, which are unknown |
+| Lock offset | The lock instant of B (or C) minus that of A, in half-UI samples |
+| Prior links | 64 new continuous links that give every prior; none is one of the 80 |
+| Regret | The best stored label minus the label of the chosen candidate, in dB (as in Stage 2) |
+
+**1. Gate opponent: the joint baud-rate fit** (`v2-baud-rate-selector-v1`).
+
+- It records A, B and C. The pulse fits, RLM, noise split, transfer, lock
+  and figure of merit are the Stage 2 code. Only the T/2 pulse is new.
+- B's and C's fitted pulses are modeled as A's T/2 pulse x, filtered by the
+  nominal H_B/H_A (or H_C/H_A) and sampled once per UI at the lock offset
+  t_B (or t_C). The half-UI samples o of x are solved by regularized least
+  squares, jointly with the two offsets:
+
+  ```
+  cost(o, t_B, t_C) = Σ_r Σ_j (b_r[j] − (S_r(t_r) x)[j])² / v_r[j]      data: B and C
+                    + λ · (x/s)ᵀ Q (x/s)                                  prior on the pulse
+                    + Σ_r ((t_r − μ_r) / σ_r)²                            prior on the offsets
+  ```
+
+  - x: the even samples are A's fitted pulse, the odd ones are o; s is A's
+    fitted cursor.
+  - Data: B's and C's explicit taps only (cursor −4 to +40 UI; the tail is
+    a smooth exponential fit that carries no aliasing information).
+  - v_r[j], per tap: the fit noise of r, plus A's fit noise carried through
+    the transfer, plus the model error of the transfer. The fit noise of a
+    setting is its residual variance / (recorded samples × mean level
+    power).
+  - Q: the precision of a Gaussian with the prior spectrum, restricted to
+    the pulse window (the pulse is zero outside it). λ is its scale.
+  - μ_r, σ_r: the offset prior of the clock rule.
+- For given offsets, o has a closed form. The offsets are searched on the
+  1/64-UI grid of the lock: a coarse grid in 1/16-UI steps within 4σ of the
+  prior mean, then every 1/64-UI point within 1/16 UI of the best coarse
+  pair. The pair with the lowest cost wins.
+- **A-only** (a weak baseline that does not decide): the same records, but o
+  is the prior's conditional mean given A's fit. B and C then serve only
+  the noise split.
+
+**2. Priors come only from links outside the 80.**
+
+- 64 new continuous links (seed 9100, IDs `prior-01` to `prior-64`,
+  scenario seeds 9101–9164). The 80 use seeds 2028–2059 and the fixed
+  Stage 1b lists; Stage 3's calibration used 5001–5024.
+- Per clock rule, from the simulator's noise-free truth of each link:
+
+  | Prior | From the prior links |
+  |---|---|
+  | Spectrum | Mean of \|FFT₁₀₂₄(x / cursor)\|² of A's true T/2 pulse, floored at 10⁻⁶ of its maximum |
+  | Scale λ | Maximum likelihood: 205 / the mean of (o − ô)ᵀ Q_oo (o − ô), where ô is the conditional mean given the UI samples |
+  | Offsets μ, σ | Mean and standard deviation of the true lock offsets of B and of C; σ at least one fine step (1/64 UI) |
+  | Model error | Mean squared misfit per explicit tap of the true B (or C) pulse against the transferred true T/2 pulse, over A's cursor squared |
+
+- The continuous family has no reflections, TX FFE or PVT corner; the
+  stress-drift scenarios that have them see the prior out of family.
+- Computed once per run and written to `prior.json`. The validation
+  scenarios, their labels and the Stage 2 and 3 outputs are not used.
+
+**3. Symbols.**
+
+| Design | Records | Symbols | Role |
+|---|---|---|---|
+| `baud-rate` | A, B, C; 4 rounds × 3 × (100 settle + 1,366) | 17,592 | Decides the gate |
+| `baud-rate-13200` | A, B, C; 4 × 3 × (100 + 1,000) | 13,200 | Reported |
+| `a-only` | The `baud-rate` records | 17,592 | Weak baseline, reported |
+| `four-setting` | Stage 2: A, A/2, B, C; 4 × 4 × (100 + 1,000) | 17,600 | Reference; must reproduce the Stage 2 run's choices |
+
+17,600 symbols cannot be split equally over 12 visits. 17,592 is the
+nearest equal split that does not exceed them.
+
+**4. Gate.** Per profile, over the 80 validation scenarios (24 extended, 32
+continuous, 24 stress-drift) and the stored labels:
+
+- **ML stays open** for a profile if the `baud-rate` mean regret is at least
+  0.1 dB, or if one of its choices has an invalid label.
+- Otherwise ML is closed for that profile.
+- Reported, not deciding: p95 and maximum, scenarios above 0.2 and 0.5 dB,
+  each family, 95% t-intervals over scenarios, the paired gap to
+  `four-setting` (what A/2 is worth), top-5 regret, and, from the truth, the
+  errors of the fitted offsets and of the half-UI samples.
+
+**5. Decision.**
+
+- **Every profile closed:** stop ML, skip Stage 4's training set, go to the
+  fallback (Stage 6) and the fresh holdout (Stage 7), and correct the claim
+  that physics cannot see aliasing without A/2 (§1, §5.2, §5.5 and the
+  documents that repeat it).
+- **A profile open:** name it and the causes (families, offset and
+  half-sample errors, the gap to `four-setting`), estimate the Stage 4 label
+  time, and stop before generating any data.
+
+**Not part of this gate.** With four settings, P4 misses the §8 quality bar
+(mean 0.060 dB, p95 0.276 dB). A longer acquisition (2× and 4×; the cost bar
+allows up to about 230,000 symbols) is a separate step. It will be
+pre-registered after this gate and developed outside the 80.
+
+**Development outside the 80.** `ctle_v2_baud_rate_probe` runs the same
+designs on new continuous links (seed 7300) and scores them against the
+oracle figure of merit. It may run before the gate. A change to the frozen
+settings after it may use only those links, and is recorded here, dated,
+before the gate run.
+
+**Frozen settings**
+
+| Setting | Value |
+|---|---|
+| Selector | `v2-baud-rate-selector-v1` (module `ctle_physics_baud_v2`); every Stage 2 step unchanged except the T/2 pulse |
+| Prior | 64 continuous links, seed 9100; spectrum, λ, offsets and model error per clock rule, as in item 2 |
+| Data taps | B and C, cursor −4 to +40 UI |
+| Offset search | 1/16-UI steps within 4σ of μ, then 1/64-UI steps within 1/16 UI of the best pair |
+| Designs | `baud-rate` (decides), `baud-rate-13200`, `a-only`, `four-setting` (item 3) |
+| Gate | ML open for a profile if the `baud-rate` mean regret is ≥ 0.1 dB or a choice is invalid |
+| Tool | `ctle_v2_ml_gate` (`v2-stage5-ml-gate-v1`), with checkpoints and `--resume`; `--check-selector` compares `four-setting` with the Stage 2 run |
+| Validation | The 80 scenarios of Stages 2 and 3, P1 to P4, stored LS labels |
+
+**Result (Jan 1, 2027): every profile closed; stop ML.**
+
+- **Probe** (24 new continuous links, seed 7300, scored against the oracle,
+  21 minutes): `baud-rate` mean regret 0.025 / 0.039 / 0.028 / 0.052 dB
+  (P1–P4), 0.002–0.022 dB above `four-setting`, every interval including 0.
+  The frozen settings were not changed.
+- **Gate** (80 scenarios, 67 minutes with 6 workers):
+
+| | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| `baud-rate` mean regret (95% interval) | 0.028 (0.018–0.038) | 0.047 (0.033–0.061) | 0.048 (0.033–0.062) | 0.083 (0.059–0.108) |
+| p95 | 0.095 | 0.197 | 0.187 | 0.272 |
+| Invalid choices | 0 | 0 | 0 | 0 |
+| Paired gap to `four-setting` | 0.004 (−0.004–0.012) | 0.010 (−0.004–0.024) | 0.013 (0.000–0.026) | 0.023 (0.001–0.045) |
+| `baud-rate-13200` | 0.031 | 0.031 | 0.032 | 0.081 |
+| `a-only` | 0.269 | 0.292 | 0.381 | 0.106 |
+
+- Half-UI error (median, over A's cursor squared): joint fit 1.0e-3 (MM)
+  and 1.7e-3 (BB); `a-only` 1.7e-2 and 1.1e-2; A/2 fit 7.6e-5. Mean offset
+  error, B / C: MM 0.011 / 0.015 UI, BB 0.005 / 0.007 UI.
+- `four-setting` matched the Stage 2 run in 320 of 320 choices.
+- **Decision (item 5):** stop ML; skip Stage 4's training set; go to the
+  fallback (Stage 6) and the fresh holdout (Stage 7). The claim that
+  physics cannot see aliasing without A/2 is corrected in §1, §5.2 and
+  §5.5 and in the documents that repeat it.
+- **Still open:** P4 misses the §8 quality bar with either design (mean
+  0.060 and 0.083 dB, p95 0.276 and 0.272 dB). The longer-acquisition step
+  named above is still to be pre-registered.
 
 ## 10. Deferred
 
