@@ -692,7 +692,7 @@ More numbers (four settings, the 80 validation scenarios):
 | Finding | Numbers | What it means |
 |---|---|---|
 | The gate passed | 0.024–0.060 dB against 0.1 dB; no invalid choice | Physics alone picks the CTLE |
-| About 600× fewer symbols than the search | 17,600 against about 11 million | The cost half of the pass bar looks reachable (it is judged against the fast search of Stage 3) |
+| About 600× fewer symbols than the long search (100,000 symbols per try) | 17,600 against about 11 million | The cost half of the pass bar looks reachable (it is judged against the fast search of Stage 3) |
 | Better than the search for P4 | 0.060 against 0.124 dB; 5 against 22 scenarios above 0.2 dB | Where search is weakest (the DFE receiver), physics wins |
 | Measuring the top 5 meets the quality bar on validation | Mean 0.009–0.030 dB, 95th percentile at most 0.14 dB (bar: 0.05 and 0.2 dB) | K = 1–3 is chosen in Stage 6; the bar is judged on a fresh holdout in Stage 7 |
 | The formula is nearly exact | True-input regret below 0.003 dB on average | Almost all of the loss is estimation error, not model error |

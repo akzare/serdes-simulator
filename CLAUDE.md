@@ -232,11 +232,14 @@ data loss. The recipe, now "Long runs" in the commands doc:
 
 **Merged.** Stage 1a (PR #6), then the Stage 1a analysis tool and the range
 probe (PR #7), then Stage 1b with its analysis, doc rewrites and README
-figure (PR #8, squash 97eaf37).
+figure (PR #8, squash 97eaf37), then Stage 2 with its runs and checkpoints
+(PR #9, squash 431620d).
 
-**Stage 2 done, awaiting merge** on branch `v2-stage2-physics-selector`: the
-code, the checkpoints, both runs, the analysis and the docs are committed.
-Next: Stage 3 (fast evaluator) on a new branch after the squash merge.
+**Stage 3 in progress** on branch `v2-stage3-fast-evaluator`. The user's
+pre-registration (gate, fast-check study, trainer, symbol accounting, README
+wording, roadmap change) is frozen in plan §9.1, committed before any run.
+After Stage 3 comes the Stage 5 ML headroom gate on baud-rate physics, before
+Stage 4 (plan §9.1, item 6).
 
 **Results so far** (mean oracle headroom over `ctle-S0-L2-M2-H2`):
 
@@ -262,7 +265,8 @@ profile):
 | Physics, best of its top 5 | 0.009 | 0.019 | 0.020 | 0.030 |
 | Coarse-to-fine (about 110 measurements, about 11M symbols) | 0.050 | 0.012 | 0.004 | 0.124 |
 
-- 17,600 acquisition symbols, about 600× fewer than coarse-to-fine. Physics
+- 17,600 acquisition symbols, about 600× fewer than the long coarse-to-fine
+  search (100,000 symbols per try; Stage 3 measures the fast search). Physics
   beats it for P4 (5 against 22 scenarios above 0.2 dB) and for P1.
 - The oracle's regret is below 0.003 dB: the error is in the estimates,
   chiefly the noise split (strong σ_HF is taken for input noise; P4 at 28 dB

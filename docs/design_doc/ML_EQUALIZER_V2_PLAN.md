@@ -1,7 +1,8 @@
 # ML CTLE selection v2: revised plan
 
 Dec 29, 2026 · revision 3 (after review and reference study) · simulator-only;
-no hardware claim.
+no hardware claim. Dec 31, 2026: Stage 3 pre-registration and roadmap change
+added (§9, §9.1).
 
 Revision 3 keeps the review response of revision 2 and adds what the reference
 documents in this folder change (§3.6–3.7, §5, §7). The code audit is in
@@ -270,6 +271,8 @@ Coarse-to-fine and the model-guided search use the same evaluator. The final
 setting is re-measured with the full evaluator; that measurement is reported
 and never used for selection.
 
+Stage 3 chose LS on 2,000 symbols; its frozen settings are in §9.1.
+
 ### 5.5 ML (V2.1 and later): a residual on baud-rate physics
 
 - **Track B (baud-rate-only receiver).** SNR̂(c) = SNR_phys,baud(c) + f_θ(x, c).
@@ -417,11 +420,113 @@ sufficient", and it is published as such.
 | 1a | v2 evaluator profile (§5.1), first part: shelf stage, AFE, P1–P4 profiles with the P4 DFE, NEXT/FEXT through the CTLE, σ_post, MM and BB clock proxies, CMIS LTP, audit fixes. Diagnostic for P1–P4 with 125 and 625 candidates ([benchmark V2](ML_EQUALIZER_BENCHMARK_3STAGE_V2.md)) | At least one profile shows CTLE choice matters (oracle headroom over the reference ≥ 0.5 dB mean, 625 candidates); §3.7 predicts P1 and P4 pass. Otherwise stop |
 | 1b | Rest of §5.1: fractional reflections and notches, TX presets and RLM, σ_HF, TX noise, aggressor frequency offset, jitter, PVT | Stage 1a diagnostic rerun on the extended profile; the gate still holds |
 | 2 | Physics selector V2.0 (§5.2–5.3), including the tail model, against real labels | Mean top-1 regret ≤ 0.1 dB on validation families; split conditioning reported |
-| 3 | Fast evaluator with independent streams; fast-versus-full consistency: rank ρ, top-K overlap, full-evaluator regret of the fast choice, flip rate, all compared with full-versus-full repeats | Fast evaluation adds ≤ 0.05 dB mean regret |
-| 4 | Dataset v2: stress matrix (§7) | Manifest, leakage checks, factor-correlation report |
-| 5 | **ML headroom gate**, then V2.1: one residual MLP | Gate: baud-rate physics mean regret ≥ 0.1 dB on validation, otherwise stop. Exit: H_ML met on validation |
+| 3 | Fast evaluator with independent streams; fast-versus-full consistency: rank ρ, top-K overlap, full-evaluator regret of the fast choice, flip rate, all compared with full-versus-full repeats. Pre-registration: §9.1 | Fast evaluation adds ≤ 0.05 dB mean regret, for both tasks of §9.1 |
+| 5 (gate only) | **ML headroom gate, run right after Stage 3** (§9.1, item 6): baud-rate physics (A, B, C, no A/2) on the existing labels | Baud-rate physics mean regret ≥ 0.1 dB on validation for a profile, otherwise stop ML for it |
+| 4 | Dataset v2: stress matrix (§7). Only for the profiles the gate left open | Manifest, leakage checks, factor-correlation report |
+| 5 | V2.1: one residual MLP, for those profiles | Exit: H_ML met on validation |
 | 6 | V2.2 consistency fallback; V2.3 ensemble only if needed | Fallback and failure rates on validation |
 | 7 | Freeze; holdout evaluation including T1, T2 and calibrated stress; optional nonlinear extension | Pass bar §8 |
+
+### 9.1 Stage 3 pre-registration (frozen 2026-12-31, before any Stage 3 run)
+
+Fixed in the first commit of the Stage 3 branch. No Stage 3 data existed then.
+
+**Words used below**
+
+| Word | Meaning |
+|---|---|
+| Label | The full evaluator's score of a candidate on the label streams (LS trainer, 50,000 training and 50,000 measured symbols): the stored Stage 1b and Stage 2 labels |
+| Regret | The scenario's best label minus the label of the chosen candidate, in dB |
+| Full repeat | The full evaluator with a new seed: its own independent streams, shared by every candidate it measures (as the labels are) |
+| Draw | One independent set of random streams for every measurement of a scenario: new fast streams and one new full repeat |
+
+**1. Gate.**
+
+- **Added regret** = the regret of the fast choice minus the regret of the
+  full-repeat choice, on the same task and in the same draw.
+- Two tasks, both gated:
+  - **(a) top 5:** choose among the physics selector's top 5;
+  - **(b) coarse-to-fine:** the complete search, run live with fast
+    measurements. It is never replayed on stored labels, because noise changes
+    its path. The full-repeat search runs live too.
+- **Pass:** for every profile and both tasks, the mean added regret over the
+  80 validation scenarios (extended, continuous, stress-drift) is at most
+  0.05 dB, and no choice has an invalid label.
+- **Draws:** 4 per scenario. Each scenario's added regret is its mean over the
+  draws. 95% intervals are over the 80 scenarios (a t-interval of the
+  per-scenario means), not over draws.
+
+**2. Does the fast check help?** Reported, not gated.
+
+- For K = 1, 2, 3 and 5: physics top 1 against physics plus K fast checks.
+  The checks measure the K best predictions, and the best measurement wins.
+  Reported per profile: mean and p95 regret, and total symbols. The p95 is
+  over all scenario-draw outcomes (physics top 1: over the 80 scenarios).
+- K checks "help" only if the paired reduction in regret against physics top
+  1 has a 95% interval above zero. Otherwise the report says that K = 1 (the
+  top 1, verified once) is as good.
+- **Combined choice**, also reported: among the K candidates, the best of
+  w·prediction + (1 − w)·measurement, with w = σ_m² / (σ_p² + σ_m²). σ_p and
+  σ_m are the within-scenario error spreads of the prediction and of one fast
+  measurement, against the label. They are set per profile on a calibration
+  family outside the 80 scenarios: 24 new continuous scenarios (seed 5000),
+  labeled on their physics top 5 only.
+
+**3. Trainer.**
+
+- The labels stay as they are: full evaluator, LS.
+- The fast evaluator uses LS on 2,000 training symbols for every profile. For
+  P4 the FFE and the DFE are solved jointly (ideal feedback on the known
+  training symbols).
+- NLMS for P4 (μ = 0.01, from a pass-through start, on the same training
+  stream) is a sensitivity result on task (a), not gated. This closes the
+  open P4 trainer item.
+
+**4. Nothing free.**
+
+- **Charged per fast evaluation**, from the CTLE switch to the end of the
+  measurement: a 256-symbol settle, the FFE's delay (5 to 7 symbols), 2,000
+  training and 8,000 measured symbols: 10,261 to 10,263 symbols.
+- **Settle = 256 symbols**, the evaluator's own warm-up (its 256-tap noise
+  filter, longer than the 205-UI pulse window). The slowest CTLE pole, the
+  shallowest shelf's (τ ≈ 17 UI), decays by about e⁻¹⁵ in that time.
+- The simulation draws the measured symbols as a separate stream with its own
+  warm-up. Hardware measures right after training, so that second warm-up is
+  not charged.
+- **Idealization:** every clock lock uses the candidate's true pulse (as in
+  the labels and in the Stage 2 acquisition). There is no lock noise and no
+  clock-recovery acquisition time.
+- **Achieved SNR = label.** A winner's own fast score is never reported as
+  its SNR: picking the maximum makes it too high. That upward bias is
+  reported as a diagnostic.
+- Other costs, as in Stage 2: physics 17,600 acquisition symbols (settles
+  included); a full-evaluator try 100,000 symbols.
+
+**5. README.** The "about 600 times fewer symbols" claim is against the long
+search (100,000 symbols per try). After this stage it is replaced by the
+comparison against the fast search measured here.
+
+**6. Roadmap change.** Right after Stage 3, run the Stage 5 ML headroom gate,
+before Stage 4:
+
+- measure baud-rate physics (settings A, B and C, no A/2) on the existing
+  labels;
+- keep the limit: 0.1 dB mean regret;
+- if it is below 0.1 dB for every profile: stop ML, skip Stage 4's training
+  set, and go to the fallback (Stage 6) and the fresh holdout (Stage 7);
+- if not: name the profiles with room before generating any data.
+
+**Frozen settings**
+
+| Setting | Value |
+|---|---|
+| Fast evaluator | `v2-fast-evaluator-v1`: the Stage 1b evaluator (`ml-equalizer-3stage-sim-v2b`) with a training stream of 256 + delay + 2,000 symbols and a measurement stream of 256 + delay + 8,000, LS |
+| Independent streams | A new seed for every fast measurement, from the scenario's seed, the scenario ID, the profile, the draw, the task and the candidate |
+| Drifting aggressors | A random start phase (one of 64 steps of one UI) for every fast measurement; the full repeat keeps the labels' start phase |
+| Physics | The Stage 2 four-setting selector (`v2-physics-selector-v1`), the same acquisition per scenario as the Stage 2 run |
+| Coarse-to-fine | The Stage 1b search: 81 coarse points, then every neighbor within one code of the best |
+| Consistency (§9, Stage 3 row) | On the 81 coarse points of every search: rank ρ and top-5 overlap against the labels. Flip rate: how often a choice differs from the labels' choice for the same task. Each for fast and for the full repeat |
+| Validation | The 80 scenarios of Stage 2 (24 extended, 32 continuous, 24 stress-drift), P1 to P4 |
 
 ## 10. Deferred
 

@@ -21,7 +21,8 @@ four receiver designs. [How to read this figure](#how-to-read-the-figure).*
 
 **Latest result (Stage 2).** A physics model picks the CTLE setting from a
 short recording of 17,600 known test symbols: about 600 times fewer symbols
-than a trial-and-error search needs. Over 80 test links it loses only 0.02 to
+than a trial-and-error search that spends 100,000 symbols on each try (the
+long search; Stage 3 measures the comparison with a fast search). Over 80 test links it loses only 0.02 to
 0.06 dB of signal quality on average; the pass mark, fixed in advance, was
 0.1 dB. For the receiver with the most complex equalizer (P4) it even beats
 the search: 0.06 dB lost against 0.12 dB. [Details](#stage-2-physics-picks-the-ctle).
@@ -194,8 +195,10 @@ Mean regret in dB, lower is better. What this shows:
 
 - **The gate passed for all four receivers:** 0.02 to 0.06 dB against the
   0.1 dB limit, and no pick was an invalid setting.
-- **About 600 times fewer symbols than the search:** 17,600 against about
-  11 million (about 110 tries of 100,000 symbols each).
+- **About 600 times fewer symbols than the long search:** 17,600 against
+  about 11 million (about 110 tries of 100,000 symbols each). A search with
+  short tries of about 10,000 symbols needs fewer; Stage 3 measures that
+  comparison.
 - **Better than the search where the search is weakest:** for P4, 0.060
   against 0.124 dB, with 5 links above 0.2 dB against 22 (of 80). For P1,
   0.024 against 0.050 dB. For P2 and P3 the search loses less (0.012 and

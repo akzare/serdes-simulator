@@ -42,8 +42,9 @@ flowchart LR
   correction on top of it.
 - **V2 Stage 2 result.** The physics selector picks the CTLE from 17,600
   known symbols. On 80 validation scenarios per profile its mean regret is
-  0.024–0.060 dB (gate: 0.1 dB), with about 600× fewer symbols than
-  coarse-to-fine, which it beats for P4 (0.060 against 0.124 dB). Details:
+  0.024–0.060 dB (gate: 0.1 dB), with about 600× fewer symbols than the
+  long coarse-to-fine search (100,000 symbols per try; the fast search is
+  measured in Stage 3), which it beats for P4 (0.060 against 0.124 dB). Details:
   [algorithm note, section 8.4](ML_EQUALIZER_ALGORITHM_AND_MODEL.md#84-stage-2-physics-picks-the-ctle).
 - **Shared pattern.** The loop above is the control pattern of the
   [Radar project](https://github.com/akzare/radar-system-notebooks)
